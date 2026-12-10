@@ -70,3 +70,9 @@ def test_rota_aceita_evento_assinado(cliente):
 def test_rota_recusa_evento_sem_assinatura(cliente):
     resposta = cliente.post("/webhook/ycloud", content=CORPO)
     assert resposta.status_code == 401
+
+def test_servidor_nao_sobe_sem_segredo(monkeypatch):
+    monkeypatch.delenv("YCLOUD_WEBHOOK_SECRET", raising=False)
+    with pytest.raises(RuntimeError, match="YCLOUD_WEBHOOK_SECRET"):
+        with TestClient(app):
+            pass

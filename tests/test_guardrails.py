@@ -10,28 +10,57 @@ from app.guardrails import (
     within_service_hours,
 )
 
-# --- Rule 1: the agent never talks about prices or credit -----------------
+# --- Rule 1: only the hard locks of document 04 block ---------------------
 
 
 @pytest.mark.parametrize(
     "reply, rule",
     [
+        # Lock 1: final price, discount or payment term with a number.
         ("O apartamento sai por R$ 230.000", "currency_amount"),
         ("Fica em torno de 250 mil", "amount_in_words"),
-        ("Posso te mandar a tabela de preços", "price_word"),
-        ("Os valores a corretora te passa na visita", "price_word"),
-        ("As parcelas ficam bem acessíveis", "installment"),
+        ("Fica uns duzentos mil", "amount_in_words"),
+        ("O valor do apartamento fica em 230", "price_amount"),
+        ("Tem 10% de desconto", "discount"),
+        ("A parcela fica em 800 por mês", "installment_amount"),
+        ("Dá pra parcelar em 10x", "installment_amount"),
         ("Dá pra começar com entrada de 10%", "down_payment_amount"),
-        ("Você ganha subsídio do governo", "subsidy"),
-        ("Com essa renda você consegue financiar tranquilo", "credit_estimate"),
-        ("Seu crédito aprovado sai rapidinho", "credit_estimate"),
-        ("Você teria direito a um apartamento de 2 quartos", "credit_estimate"),
+        # Lock 2: promise of credit approval or of what Caixa releases.
+        ("Com essa renda você consegue financiar", "financing_promise"),
+        ("Você teria direito a um apartamento de 2 quartos", "financing_promise"),
+        ("Você ganha subsídio do governo", "financing_promise"),
+        ("Seu crédito vai ser aprovado", "approval_promise"),
+        ("Seu crédito aprovado sai rapidinho", "approval_promise"),
+        ("A Caixa libera até 200 mil", "amount_in_words"),
+        ("A Caixa libera o financiamento pra você", "caixa_release"),
+        # Lock 3: construction delivery date.
+        ("A entrega das chaves é em março de 2028", "delivery_date"),
+        ("O apartamento fica pronto em dezembro de 2027", "delivery_date"),
+        # Lock 4: contractual expectation.
+        ("Posso te mandar a tabela de preços", "price_table"),
     ],
 )
-def test_blocks_price_and_credit_talk(reply, rule):
+def test_blocks_hard_locks(reply, rule):
     result = check_outbound(reply)
     assert result.allowed is False
     assert result.rule == rule
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # Step 1: the agent answers price questions without numbers or promises.
+        "O valor depende do que a Caixa aprova pro seu perfil, por isso o primeiro passo é a análise.",
+        "Os valores a corretora te passa na visita.",
+        "O FGTS pode entrar como parte da entrada.",
+        "A entrada pode ser parcelada durante a obra.",
+        "A parcela depende do que a Caixa aprova pro seu perfil.",
+        "O quanto a Caixa libera depende da análise de crédito.",
+        "A análise mostra quanto você consegue financiar.",
+    ],
+)
+def test_allows_step_one_replies(reply):
+    assert check_outbound(reply).allowed is True
 
 
 @pytest.mark.parametrize(
@@ -42,6 +71,8 @@ def test_blocks_price_and_credit_talk(reply, rule):
         "Posso agendar sua visita no plantão da Guido Caloi amanhã?",
         "Para a análise de crédito, a corretora vai precisar de alguns documentos.",
         "A entrada do plantão fica do lado da estação.",
+        "Te espero na entrada do plantão às 10h.",
+        "Mil desculpas pela demora!",
     ],
 )
 def test_allows_normal_replies(reply):

@@ -1,0 +1,28 @@
+{
+  "id": "evt_eEkv5wsCJItpaH01",
+  "type": "whatsapp.inbound_message.received",
+  "apiVersion": "v2",
+  "createTime": "2023-02-22T12:00:00.000Z",
+  "whatsappInboundMessage": {
+    "id": "63f87878509703399f3fd3d0",
+    "wamid": "wamid.HBgNODi...",
+    "wabaId": "WABA-ID",
+    "from": "CUSTOMER-PHONE-NUMBER",
+    "fromUserId": "US.13491208655302741918",
+    "fromParentUserId": "US.ENT.11815799212886844830",
+    "customerProfile": {
+      "name": "Joe",
+      "username": "@JoeJoe"
+    },
+    "to": "BUSINESS-PHONE-NUMBER",
+    "sendTime": "2023-02-22T12:00:00.000Z",
+    "type": "image",
+    "image": {
+      "link": "https://api.ycloud.com/v2/whatsapp/media/download/592623615738103?sig=t%3D1677228150%2Cs%3D0aa4810392602afb2a91e28e54223c4c0e638bba298f19f07a6c3a2ccf6bdf1e&payload=eyJ3YWJhSWQiOiIxMDY2ODE3NzIxOTE4NzQiLCJpbmJvdW5kTWVzc2FnZUlkIjoiNjNmODc4Nzg1MDk3MDMzOTlmM2ZkM2QwIiwibWltZVR5cGUiOiJpbWFnZS9qcGVnIiwic2hhMjU2IjoiTGVScFFKcS9oNEhUam1QOHNtRkpRRXdZQm5rR0JVdDFjeDRxekZjblVoUT0ifQ",
+      "caption": "Go for a walk.",
+      "id": "592623615738103",
+      "sha256": "LeRpQJq/h4HTjmP8smFJQEwYBnkGBUt1cx4qzFcnUhQ=",
+      "mime_type": "image/jpeg"
+    }
+  }
+}

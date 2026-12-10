@@ -1,0 +1,28 @@
+{
+  "id": "evt_eEkn26qar3nOB8md",
+  "type": "whatsapp.inbound_message.received",
+  "apiVersion": "v2",
+  "createTime": "2023-02-22T12:00:00.000Z",
+  "whatsappInboundMessage": {
+    "id": "63f872f6741c165b4342a751",
+    "wamid": "wamid.HBgNODi...",
+    "wabaId": "WABA-ID",
+    "from": "CUSTOMER-PHONE-NUMBER",
+    "fromUserId": "US.13491208655302741918",
+    "fromParentUserId": "US.ENT.11815799212886844830",
+    "customerProfile": {
+      "name": "Joe",
+      "username": "@JoeJoe"
+    },
+    "to": "BUSINESS-PHONE-NUMBER",
+    "sendTime": "2023-02-22T12:00:00.000Z",
+    "type": "text",
+    "text": {
+      "body": "OK"
+    },
+    "context": {
+      "from": "447901614024",
+      "id": "wamid.HBgNODr..."
+    }
+  }
+}

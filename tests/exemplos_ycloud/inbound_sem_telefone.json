@@ -1,0 +1,21 @@
+{
+  "id": "evt_system_user_id_changed_123",
+  "type": "whatsapp.inbound_message.received",
+  "apiVersion": "v2",
+  "createTime": "2026-10-10T08:00:00.000Z",
+  "whatsappInboundMessage": {
+    "id": "msg_system_user_id_changed_123",
+    "wamid": "wamid.EXAMPLE_USER_ID_CHANGED",
+    "wabaId": "whatsapp-business-account-id",
+    "to": "+16315551111",
+    "sendTime": "2026-10-10T08:00:00.000Z",
+    "type": "system",
+    "system": {
+      "type": "user_changed_user_id",
+      "user_id": "US.13491208655302741919",
+      "previous_user_id": "US.13491208655302741918",
+      "parent_user_id": "US.ENT.11815799212886844831",
+      "previous_parent_user_id": "US.ENT.11815799212886844830"
+    }
+  }
+}

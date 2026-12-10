@@ -1,0 +1,48 @@
+-- Schema do agente. Aplicado por: python -m scripts.criar_tabelas
+--
+-- Tudo usa IF NOT EXISTS para o script poder rodar de novo sem erro
+-- (no Neon, no PostgreSQL de teste e no CI).
+
+-- Um lead por número de WhatsApp.
+CREATE TABLE IF NOT EXISTS leads (
+    -- Número como a YCloud manda, em E.164 com "+" (ex.: +5511999998888).
+    -- Não normalizamos: a mensagem do lead (campo "from") e o eco da corretora
+    -- (campo "to") chegam no mesmo formato, e mexer nele por conta própria
+    -- poderia separar a mesma pessoa em dois leads.
+    telefone       TEXT PRIMARY KEY,
+    nome           TEXT,           -- nome do perfil do WhatsApp; pode faltar
+    -- Objeto "referral" da YCloud guardado como veio (anúncio de clique para
+    -- WhatsApp). JSONB porque os campos são da Meta e podem mudar; assim não
+    -- perdemos nada e dá para consultar depois (origem_anuncio->>'source_id').
+    origem_anuncio JSONB,
+    -- Quem indicou o lead. Ainda não é preenchido pelo webhook: o formato
+    -- (telefone ou nome de quem indicou) será definido quando a indicação
+    -- entrar no fluxo.
+    indicado_por   TEXT,
+    criado_em      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Toda mensagem da conversa: do lead, da corretora (pelo app) e do agente.
+CREATE TABLE IF NOT EXISTS mensagens (
+    -- Chave própria para ordenar e referenciar; o wamid é só a chave de
+    -- deduplicação (a YCloud reenvia o mesmo evento quando não recebe 2xx).
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    wamid       TEXT NOT NULL UNIQUE,
+    telefone    TEXT NOT NULL REFERENCES leads (telefone),
+    autor       TEXT NOT NULL CHECK (autor IN ('lead', 'corretora', 'agente')),
+    tipo        TEXT NOT NULL,     -- text, image, audio, document...
+    texto       TEXT,              -- corpo do texto ou legenda da mídia
+    recebida_em TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- O agente vai ler o histórico de um lead em ordem; este índice cobre isso.
+CREATE INDEX IF NOT EXISTS mensagens_telefone_recebida_em
+    ON mensagens (telefone, recebida_em);
+
+-- Quem está falando com o lead agora. Regra do documento 04: depois que a
+-- corretora assume, o agente fica em silêncio até ser reativado.
+CREATE TABLE IF NOT EXISTS conversas (
+    telefone      TEXT PRIMARY KEY REFERENCES leads (telefone),
+    estado        TEXT NOT NULL CHECK (estado IN ('agente', 'corretora')),
+    atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now()
+);

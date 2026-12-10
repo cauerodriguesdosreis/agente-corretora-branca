@@ -76,3 +76,17 @@ def test_servidor_nao_sobe_sem_segredo(monkeypatch):
     with pytest.raises(RuntimeError, match="YCLOUD_WEBHOOK_SECRET"):
         with TestClient(app):
             pass
+
+
+def test_servidor_nao_sobe_sem_banco(monkeypatch):
+    monkeypatch.setenv("YCLOUD_WEBHOOK_SECRET", SEGREDO)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        with TestClient(app):
+            pass
+
+
+def test_rota_recusa_corpo_que_nao_e_json(cliente):
+    corpo = b"nao e json"
+    resposta = cliente.post("/webhook/ycloud", content=corpo, headers={"YCloud-Signature": assinar(corpo)})
+    assert resposta.status_code == 400

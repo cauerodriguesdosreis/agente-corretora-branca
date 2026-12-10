@@ -1,9 +1,14 @@
+import asyncio
 import hashlib
 import hmac
+import json
 import os
 import time
 
 from fastapi import APIRouter, HTTPException, Request, Response
+
+from app import repositorio
+from app.eventos import ler_evento
 
 router = APIRouter()
 
@@ -40,5 +45,28 @@ async def receber_evento_ycloud(request: Request):
     segredo = segredo_do_webhook()
     if not assinatura_valida(request.headers.get("YCloud-Signature"), corpo_cru, segredo):
         raise HTTPException(status_code=401, detail="assinatura inválida")
-    print(f"Evento válido: {len(corpo_cru)} bytes")
+
+    try:
+        evento = json.loads(corpo_cru)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="corpo não é JSON")
+
+    mensagem = ler_evento(evento)
+    if mensagem is None:
+        # Tipo que não tratamos (status de entrega, etc.): 200 mesmo assim,
+        # senão a YCloud fica reenviando um evento que nunca vamos usar.
+        tipo = evento.get("type") if isinstance(evento, dict) else None
+        print(f"Evento ignorado: {tipo}")
+        return Response(status_code=200)
+
+    # O psycopg é usado no modo síncrono; to_thread tira a espera do banco do
+    # loop do FastAPI, para um Neon lento não travar os outros eventos.
+    # Erro no banco vira 500 de propósito: a YCloud reenvia, e o wamid único
+    # garante que o reenvio não duplica nada.
+    nova = await asyncio.to_thread(repositorio.salvar, mensagem)
+
+    # No log só o que identifica o evento: telefone e texto do lead não vão
+    # para os logs do Render.
+    situacao = "salva" if nova else "repetida, ignorada"
+    print(f"Mensagem {situacao}: {mensagem.autor} {mensagem.tipo} {mensagem.wamid}")
     return Response(status_code=200)

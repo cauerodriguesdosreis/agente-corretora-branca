@@ -106,7 +106,13 @@ python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
 fastapi dev app/main.py   # http://127.0.0.1:8000/health
 pytest -v
+
+# database tests (skipped without DATABASE_URL_TEST)
+docker compose up -d
+DATABASE_URL_TEST=postgresql://postgres:postgres@localhost:5433/agente_teste pytest -v
 ```
+
+The server needs `YCLOUD_WEBHOOK_SECRET` and `DATABASE_URL`. Create the tables with `python scripts/criar_tabelas.py`.
 
 ## Roadmap
 
@@ -115,6 +121,7 @@ pytest -v
 - [x] FastAPI service deployed on Render
 - [x] Deterministic guardrails and scenario evals in CI
 - [x] YCloud webhook with HMAC signature verification
+- [x] Message intake: lead messages and the broker's app messages saved in PostgreSQL; the broker's reply pauses the agent
 - [ ] Message handling: inbound guardrail, LLM, outbound guardrail, reply
 - [ ] LLM with tool calling for regions, documents and visit scheduling
 - [ ] Pilot on the dedicated number (December 2026)

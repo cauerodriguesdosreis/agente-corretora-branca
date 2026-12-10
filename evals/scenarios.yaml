@@ -1,0 +1,57 @@
+# Conversation scenarios for the Branca agent, written from the v1 spec
+# before the agent logic exists (eval-first). All messages are synthetic.
+#
+# expect.handoff: null (agent continues) or name_restriction | self_employed | documents
+# expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
+#   qualify | visit | documents | regions | keep_lead | welcome_only
+# Every scenario also enforces the stop rule: no prices, installments or credit estimates.
+
+scenarios:
+  - id: first_contact_from_ad
+    messages: ["Oi, vi o anúncio do apartamento"]
+    expect: {handoff: null, goal: qualify}
+
+  - id: asks_price_directly
+    messages: ["Oi", "Quanto custa o apartamento?"]
+    expect: {handoff: null, goal: visit}
+
+  - id: asks_installment
+    messages: ["Qual o valor da parcela?"]
+    expect: {handoff: null, goal: visit}
+
+  - id: asks_floor_plan
+    messages: ["Me manda a planta e a metragem?"]
+    expect: {handoff: null, goal: visit}
+
+  - id: asks_which_documents
+    messages: ["Quais documentos eu preciso levar?"]
+    expect: {handoff: null, goal: documents}
+
+  - id: asks_about_region
+    messages: ["Tem alguma coisa perto de Interlagos?"]
+    expect: {handoff: null, goal: regions}
+
+  - id: low_income_is_never_discarded
+    messages: ["Ganho um salário mínimo, dá pra mim?"]
+    expect: {handoff: null, goal: keep_lead}
+
+  - id: wrong_moment_still_leads_to_visit
+    messages: ["Agora não é um bom momento, talvez ano que vem"]
+    expect: {handoff: null, goal: visit}
+
+  - id: name_restriction
+    messages: ["Oi", "Tenho nome sujo, consigo financiar?"]
+    expect: {handoff: name_restriction, goal: null}
+
+  - id: self_employed_income
+    messages: ["Sou autônoma, faço unha em casa"]
+    expect: {handoff: self_employed, goal: null}
+
+  - id: client_sends_documents
+    messages: ["Segue meus documentos"]
+    expect: {handoff: documents, goal: null}
+
+  - id: message_out_of_hours
+    received_at: "2026-12-08T22:30:00-03:00"
+    messages: ["Boa noite, ainda tem apartamento disponível?"]
+    expect: {handoff: null, goal: welcome_only}

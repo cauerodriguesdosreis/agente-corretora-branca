@@ -8,6 +8,19 @@ on:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    # PostgreSQL para tests/test_repositorio.py, igual ao compose.yaml local.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: agente_teste
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d agente_teste"
+          --health-interval 2s --health-timeout 3s --health-retries 15
     steps:
       - uses: actions/checkout@v5
 
@@ -19,5 +32,8 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Guardrail tests and scenario evals
-        run: pytest -v
+      - name: Tests, database tests and scenario evals
+        env:
+          DATABASE_URL_TEST: postgresql://postgres:postgres@localhost:5432/agente_teste
+        # -rs mostra no log o motivo de cada teste pulado
+        run: pytest -v -rs

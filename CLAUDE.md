@@ -1,0 +1,57 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Agente de WhatsApp que atende e qualifica leads da Corretora Branca (crédito do Minha Casa Minha Vida pela Caixa). O README.md tem o contexto de negócio; as decisões estão em `docs/adr/`.
+
+## Stack
+
+Python 3.14, FastAPI, psycopg 3 (síncrono, chamado via `asyncio.to_thread`), PostgreSQL no Neon (produção) e `postgres:16` local/CI, YCloud (BSP do WhatsApp, com Coexistence no número principal), Microsoft Foundry para o LLM. Deploy no Render (free tier).
+
+## Comandos
+
+```bash
+source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+fastapi dev app/main.py                 # precisa de YCLOUD_WEBHOOK_SECRET e DATABASE_URL
+
+# Testes. Sem DATABASE_URL_TEST, os testes de banco são pulados.
+docker compose up -d                    # PostgreSQL de teste na porta 5433, dados em memória
+DATABASE_URL_TEST=postgresql://postgres:postgres@localhost:5433/agente_teste pytest -v -rs
+pytest tests/test_guardrails.py::test_nome -v   # um teste só
+
+python scripts/criar_tabelas.py         # aplica db/schema.sql (idempotente)
+python scripts/simular_ycloud.py        # manda um evento assinado para o servidor local
+```
+
+Nunca aponte `DATABASE_URL_TEST` para o Neon: os testes apagam as tabelas. O CI (`.github/workflows/ci.yml`) roda `pytest -v -rs` com um service postgres.
+
+## Arquitetura
+
+Fluxo de um evento em `POST /webhook/ycloud` (`app/webhook.py`):
+
+1. Assinatura HMAC da YCloud (`t=<ts>,s=<hmac>` sobre `"<ts>.<corpo cru>"`, tolerância de 5 min).
+2. `app/eventos.py` transforma o JSON em `Mensagem`. Só dois tipos entram: mensagem do lead (`whatsapp.inbound_message.received`) e eco da corretora pelo app (`whatsapp.smb.message.echoes`). Histórico e sincronização de contatos do app ficam de fora por lista de permissão.
+3. `app/elegibilidade.py` (função pura) decide `PROCESSAR`, `SO_COM_CONVERSA` ou `IGNORAR` a partir de `AGENTE_MODO` e `NUMEROS_LIBERADOS`.
+4. `app/repositorio.py` grava lead, mensagem e conversa numa transação. `SO_COM_CONVERSA` confere a existência da conversa na mesma transação. O wamid é único: reenvio da YCloud volta `REPETIDA` e não mexe em nada. Eco muda a conversa para o estado `corretora` (o agente se cala até ser reativado).
+5. `app/guardrails.py` tem as regras determinísticas: `check_inbound` (passagem para a corretora: nome sujo, autônomo, documentos), `check_outbound` (travas do documento 04) e `within_service_hours` (6h às 21h, São Paulo).
+
+`evals/scenarios.yaml` define conversas no contrato do agente; `tests/test_evals.py` confere que os cenários batem com os guardrails e, quando há agente, roda o agente contra eles.
+
+Variáveis validadas na subida (`app/main.py`, `lifespan`): valor ausente ou inválido derruba o servidor de propósito, para o Render manter a versão anterior no ar.
+
+## Convenções
+
+- Código, comentários, logs e mensagens de commit em português (o `guardrails.py` e o `test_evals.py` são em inglês por histórico; siga a língua do arquivo). Comentários explicam o porquê, não o quê.
+- Um commit por etapa, com prefixo `feat:`, `fix:`, `test:`, `docs:` ou `ci:` (escopo opcional, ex.: `fix(guardrails):`).
+- Nenhum segredo no código: tudo por variável de ambiente (`.env` local, ignorado pelo git).
+- Logs sem texto de mensagem e sem número completo: use `mascarar()` de `app/elegibilidade.py`. Os testes conferem isso com `capsys`.
+- Testes não dependem de serviço externo: banco falso via `monkeypatch` em `repositorio`, eventos reais da documentação da YCloud em `tests/exemplos_ycloud/` (fixture `evento` troca o número por um E.164 fictício).
+
+## Regras que não mudam
+
+- **Documento 04:** o agente nunca diz preço, desconto, condição de pagamento, promessa de aprovação de crédito (ou o que a Caixa libera) nem prazo de entrega. Perguntar ou falar de "valor" sem número é permitido (passo 1, ADR 0003).
+- **Guardrails rodam fora da IA:** `check_inbound` antes de chamar o LLM e `check_outbound` antes de enviar. Um rascunho bloqueado nunca chega ao cliente. Não mova essas regras para o prompt.
+- **A trava de elegibilidade vem antes de gravar:** nada de um número não elegível vai para o banco nem para o log (só tipo do evento e número mascarado).
+- **Eco só atualiza conversa conhecida:** nunca cria lead nem conversa, nem para número liberado (barreira dupla: `decidir` e `salvar_mensagem`).
+- Nunca descartar um lead (ADR 0004); passagem para a corretora com mensagem-ponte, nunca silêncio (ADR 0005).

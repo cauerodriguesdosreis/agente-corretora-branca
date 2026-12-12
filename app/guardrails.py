@@ -159,6 +159,9 @@ class HandoffReason(str, Enum):
     NAME_RESTRICTION = "name_restriction"
     SELF_EMPLOYED = "self_employed"
     DOCUMENTS = "documents"
+    # Not an inbound trigger: set by app/agent.py when check_outbound blocks
+    # the LLM draft. Kept here so every hand-off reason lives in one enum.
+    BLOCKED_DRAFT = "rascunho_bloqueado"
 
 
 HANDOFF_PATTERNS: dict[HandoffReason, str] = {

@@ -8,6 +8,7 @@ from app.elegibilidade import (
     decidir,
     ler_configuracao,
     mascarar,
+    pode_responder,
     veio_de_anuncio,
 )
 from app.eventos import Mensagem
@@ -171,3 +172,48 @@ def test_veio_de_anuncio(referral, esperado):
 )
 def test_mascarar(telefone, mascarado):
     assert mascarar(telefone) == mascarado
+
+
+# --- modo observacao -----------------------------------------------------------
+
+OBSERVACAO = Configuracao(modo="observacao", numeros_liberados=frozenset({LEAD}))
+
+
+def test_ler_configuracao_aceita_observacao():
+    assert ler_configuracao({"AGENTE_MODO": "Observacao"}).modo == "observacao"
+
+
+def test_observacao_grava_lead_de_anuncio_como_producao():
+    assert decidir(mensagem(OUTRO, origem_anuncio=ANUNCIO), OBSERVACAO) is Decisao.PROCESSAR
+
+
+def test_observacao_sem_anuncio_so_com_conversa():
+    assert decidir(mensagem(OUTRO), OBSERVACAO) is Decisao.SO_COM_CONVERSA
+
+
+@pytest.mark.parametrize("telefone", [LEAD, OUTRO])
+def test_observacao_eco_so_com_conversa(telefone):
+    assert decidir(mensagem(telefone, autor="corretora"), OBSERVACAO) is Decisao.SO_COM_CONVERSA
+
+
+# --- pode_responder ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "config, telefone, esperado",
+    [
+        (TESTE, LEAD, True),
+        (TESTE, OUTRO, False),
+        (OBSERVACAO, LEAD, True),
+        (OBSERVACAO, OUTRO, False),  # gravado (anúncio ou conversa), mas sem resposta
+        (PRODUCAO, LEAD, True),
+        (PRODUCAO, OUTRO, True),
+    ],
+    ids=["teste-liberado", "teste-outro", "observacao-liberado", "observacao-outro", "producao-liberado", "producao-outro"],
+)
+def test_pode_responder_nos_tres_modos(config, telefone, esperado):
+    assert pode_responder(telefone, config) is esperado
+
+
+def test_pode_responder_aceita_numero_sem_nono_digito():
+    assert pode_responder("+551199998888", OBSERVACAO) is True

@@ -10,7 +10,13 @@ e sem variável de ambiente. A pergunta "esse número já tem conversa?" fica co
 o repositório, que confere e grava na mesma transação (ver Decisao).
 
 Variáveis de ambiente (lidas por ler_configuracao):
-- AGENTE_MODO: "teste" (padrão) ou "producao".
+- AGENTE_MODO: "teste" (padrão), "observacao" ou "producao".
+  - teste: grava e responde só aos NUMEROS_LIBERADOS.
+  - observacao: grava pela regra de produção (lead de anúncio, conversa
+    conhecida e números liberados), mas responde só aos NUMEROS_LIBERADOS.
+    Serve para ver no banco os leads reais chegando antes de o agente falar
+    com eles.
+  - producao: grava e responde a todos os elegíveis.
 - NUMEROS_LIBERADOS: números em E.164 separados por vírgula
   (ex.: +5511999998888,+5521988887777).
 """
@@ -24,7 +30,7 @@ from typing import Any, Literal
 
 from app.eventos import Mensagem
 
-MODOS = ("teste", "producao")
+MODOS = ("teste", "observacao", "producao")
 
 # E.164: "+", código do país (não começa com 0) e no máximo 15 dígitos.
 _E164 = re.compile(r"\+[1-9]\d{7,14}")
@@ -45,7 +51,7 @@ class Decisao(str, Enum):
 
 @dataclass(frozen=True)
 class Configuracao:
-    modo: Literal["teste", "producao"] = "teste"
+    modo: Literal["teste", "observacao", "producao"] = "teste"
     numeros_liberados: frozenset[str] = frozenset()
 
     def __post_init__(self):
@@ -70,7 +76,7 @@ def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> Configuracao:
     # em branco, e o padrão é o modo seguro.
     modo = (ambiente.get("AGENTE_MODO") or "").strip().lower() or "teste"
     if modo not in MODOS:
-        raise RuntimeError("AGENTE_MODO deve ser 'teste' ou 'producao'")
+        raise RuntimeError("AGENTE_MODO deve ser 'teste', 'observacao' ou 'producao'")
 
     numeros = set()
     itens = (ambiente.get("NUMEROS_LIBERADOS") or "").split(",")
@@ -92,8 +98,9 @@ def decidir(mensagem: Mensagem, config: Configuracao) -> Decisao:
     """Decide o que o webhook faz com uma mensagem do lead ou eco da corretora.
 
     Modo teste: só números liberados.
-    Modo producao: números liberados, lead que chegou por anúncio e números que
-    já têm conversa no banco.
+    Modos observacao e producao: números liberados, lead que chegou por anúncio
+    e números que já têm conversa no banco. Gravar não é responder: quem pode
+    receber resposta é pode_responder.
     """
     liberado = _chave(mensagem.telefone) in config.numeros_liberados
 
@@ -113,6 +120,16 @@ def decidir(mensagem: Mensagem, config: Configuracao) -> Decisao:
     if veio_de_anuncio(mensagem.origem_anuncio):
         return Decisao.PROCESSAR
     return Decisao.SO_COM_CONVERSA
+
+
+def pode_responder(telefone: str, config: Configuracao) -> bool:
+    """True quando o agente pode responder a esse número (a mensagem já foi gravada).
+
+    Só producao responde a todos os elegíveis. Teste e observacao respondem só
+    aos números liberados: em observacao o lead de anúncio é gravado, mas quem
+    responde é a corretora, como antes do agente.
+    """
+    return config.modo == "producao" or _chave(telefone) in config.numeros_liberados
 
 
 def veio_de_anuncio(referral: dict[str, Any] | None) -> bool:

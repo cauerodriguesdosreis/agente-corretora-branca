@@ -5,11 +5,20 @@ quando a YCloud reenvia o mesmo evento ou manda dois ao mesmo tempo.
 """
 
 import os
+from enum import Enum
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 from app.eventos import Mensagem
+
+
+class Resultado(str, Enum):
+    SALVA = "salva"
+    # O wamid já estava salvo (a YCloud reenviou o evento): nada mudou.
+    REPETIDA = "repetida"
+    # Exigia conversa e o número não tem: nada foi gravado.
+    SEM_CONVERSA = "sem_conversa"
 
 
 def url_do_banco() -> str:
@@ -35,40 +44,60 @@ def conectar(url: str | None = None) -> psycopg.Connection:
     )
 
 
-def salvar(mensagem: Mensagem) -> bool:
+def salvar(mensagem: Mensagem, exigir_conversa: bool = False) -> Resultado:
     """Abre uma conexão, salva a mensagem e fecha. É o que o webhook chama."""
     # Uma conexão por evento, sem pool: no piloto chegam poucas mensagens por
     # minuto, e o Neon suspende o banco ocioso, o que derrubaria as conexões
     # guardadas num pool. Se o volume crescer, trocar por psycopg_pool.
     with conectar() as conexao:
-        return salvar_mensagem(conexao, mensagem)
+        return salvar_mensagem(conexao, mensagem, exigir_conversa)
 
 
-def salvar_mensagem(conexao: psycopg.Connection, mensagem: Mensagem) -> bool:
+def salvar_mensagem(
+    conexao: psycopg.Connection, mensagem: Mensagem, exigir_conversa: bool = False
+) -> Resultado:
     """Salva lead, mensagem e conversa numa transação só.
 
-    Devolve False quando o wamid já estava salvo (evento repetido): nesse caso
-    nada muda.
+    Com exigir_conversa, só grava se o número já tiver conversa no banco
+    (Decisao.SO_COM_CONVERSA da trava de elegibilidade).
     """
+    # O eco sempre exige conversa, mesmo que quem chamou não peça: no número
+    # principal a corretora fala com quem não é lead, e o eco nunca pode criar
+    # lead (ADR 0006). A trava de elegibilidade já pede isso; aqui é a segunda
+    # barreira, no lugar onde a gravação acontece.
+    exigir_conversa = exigir_conversa or mensagem.autor == "corretora"
+
     with conexao.transaction():
-        # Lead novo é criado; lead existente só tem os campos vazios
-        # completados, nunca sobrescritos. Isso cobre o caso em que a
-        # corretora escreve primeiro (o eco não traz nome nem anúncio) e o lead
-        # responde depois, e mantém a primeira origem de anúncio do lead.
-        conexao.execute(
-            """
-            INSERT INTO leads (telefone, nome, origem_anuncio)
-            VALUES (%s, %s, %s)
-            ON CONFLICT (telefone) DO UPDATE SET
-                nome = COALESCE(leads.nome, EXCLUDED.nome),
-                origem_anuncio = COALESCE(leads.origem_anuncio, EXCLUDED.origem_anuncio)
-            """,
-            (
-                mensagem.telefone,
-                mensagem.nome,
-                Jsonb(mensagem.origem_anuncio) if mensagem.origem_anuncio else None,
-            ),
-        )
+        if exigir_conversa:
+            # Na mesma transação da gravação, para a resposta valer para o que
+            # é gravado logo abaixo. Conversa nunca é apagada pelo serviço,
+            # então não precisa de lock.
+            existe = conexao.execute(
+                "SELECT 1 FROM conversas WHERE telefone = %s", (mensagem.telefone,)
+            ).fetchone()
+            if existe is None:
+                return Resultado.SEM_CONVERSA
+
+        if mensagem.autor == "lead":
+            # Lead novo é criado; lead existente só tem os campos vazios
+            # completados, nunca sobrescritos. Mantém a primeira origem de
+            # anúncio do lead, e o nome aparece quando o perfil passa a trazê-lo.
+            # O eco não passa aqui: ele só chega com conversa, e conversa
+            # sempre tem lead (chave estrangeira).
+            conexao.execute(
+                """
+                INSERT INTO leads (telefone, nome, origem_anuncio)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (telefone) DO UPDATE SET
+                    nome = COALESCE(leads.nome, EXCLUDED.nome),
+                    origem_anuncio = COALESCE(leads.origem_anuncio, EXCLUDED.origem_anuncio)
+                """,
+                (
+                    mensagem.telefone,
+                    mensagem.nome,
+                    Jsonb(mensagem.origem_anuncio) if mensagem.origem_anuncio else None,
+                ),
+            )
 
         # ON CONFLICT DO NOTHING + RETURNING: se o wamid já existe, não volta
         # linha. É atômico, então dois reenvios simultâneos também não duplicam.
@@ -93,20 +122,18 @@ def salvar_mensagem(conexao: psycopg.Connection, mensagem: Mensagem) -> bool:
         # já reativou o agente e a YCloud reenvia um eco antigo, o agente não
         # pode voltar a ficar em silêncio por causa disso.
         if nova is None:
-            return False
+            return Resultado.REPETIDA
 
         if mensagem.autor == "corretora":
             # Documento 04: depois que a corretora assume, o agente fica em
-            # silêncio até ser reativado. O WHERE faz atualizado_em marcar
+            # silêncio até ser reativado. UPDATE, e não INSERT: a conversa já
+            # existe (conferido acima). O WHERE faz atualizado_em marcar
             # quando ela assumiu, e não a última mensagem dela.
             conexao.execute(
                 """
-                INSERT INTO conversas (telefone, estado)
-                VALUES (%s, 'corretora')
-                ON CONFLICT (telefone) DO UPDATE SET
-                    estado = 'corretora',
-                    atualizado_em = now()
-                WHERE conversas.estado <> 'corretora'
+                UPDATE conversas
+                SET estado = 'corretora', atualizado_em = now()
+                WHERE telefone = %s AND estado <> 'corretora'
                 """,
                 (mensagem.telefone,),
             )
@@ -121,7 +148,7 @@ def salvar_mensagem(conexao: psycopg.Connection, mensagem: Mensagem) -> bool:
                 """,
                 (mensagem.telefone,),
             )
-    return True
+    return Resultado.SALVA
 
 
 def estado_da_conversa(conexao: psycopg.Connection, telefone: str) -> str | None:

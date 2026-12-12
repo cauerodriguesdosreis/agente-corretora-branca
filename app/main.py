@@ -3,6 +3,7 @@ from fastapi import FastAPI
 from app.webhook import router as webhook_router, segredo_do_webhook
 from app.saude import router as saude_router
 from app.repositorio import url_do_banco
+from app.elegibilidade import ler_configuracao
 
 
 @asynccontextmanager
@@ -11,6 +12,10 @@ async def lifespan(app: FastAPI):
     # Sem banco também não: o webhook aceitaria mensagens que não consegue
     # guardar. Falhando aqui, o Render mantém a versão anterior no ar.
     url_do_banco()
+    # AGENTE_MODO ou NUMEROS_LIBERADOS inválidos também derrubam a subida: a
+    # trava do número principal não pode rodar com uma configuração que não
+    # é a que a corretora pediu.
+    ler_configuracao()
     yield
 
 app = FastAPI(title="Agente Branca Corretora", lifespan=lifespan)

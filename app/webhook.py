@@ -8,7 +8,9 @@ import time
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app import repositorio
-from app.eventos import ler_evento
+from app.elegibilidade import Decisao, decidir, ler_configuracao, mascarar
+from app.eventos import Mensagem, ler_evento
+from app.repositorio import Resultado
 
 router = APIRouter()
 
@@ -53,20 +55,41 @@ async def receber_evento_ycloud(request: Request):
 
     mensagem = ler_evento(evento)
     if mensagem is None:
-        # Tipo que não tratamos (status de entrega, etc.): 200 mesmo assim,
-        # senão a YCloud fica reenviando um evento que nunca vamos usar.
+        # Tipo que não tratamos (status de entrega, histórico e sincronização
+        # de contatos do app, etc.): 200 mesmo assim, senão a YCloud fica
+        # reenviando um evento que nunca vamos usar.
         tipo = evento.get("type") if isinstance(evento, dict) else None
         print(f"Evento ignorado: {tipo}")
         return Response(status_code=200)
+
+    # Trava do número principal (ADR 0006), antes de qualquer gravação. A
+    # configuração já foi validada na subida; ler de novo a cada evento custa
+    # nada e deixa os testes trocarem o modo com monkeypatch.
+    decisao = decidir(mensagem, ler_configuracao())
+    if decisao is Decisao.IGNORAR:
+        return _nao_elegivel(evento["type"], mensagem)
 
     # O psycopg é usado no modo síncrono; to_thread tira a espera do banco do
     # loop do FastAPI, para um Neon lento não travar os outros eventos.
     # Erro no banco vira 500 de propósito: a YCloud reenvia, e o wamid único
     # garante que o reenvio não duplica nada.
-    nova = await asyncio.to_thread(repositorio.salvar, mensagem)
+    resultado = await asyncio.to_thread(
+        repositorio.salvar, mensagem, exigir_conversa=decisao is Decisao.SO_COM_CONVERSA
+    )
+    if resultado is Resultado.SEM_CONVERSA:
+        return _nao_elegivel(evento["type"], mensagem)
 
     # No log só o que identifica o evento: telefone e texto do lead não vão
     # para os logs do Render.
-    situacao = "salva" if nova else "repetida, ignorada"
+    situacao = "salva" if resultado is Resultado.SALVA else "repetida, ignorada"
     print(f"Mensagem {situacao}: {mensagem.autor} {mensagem.tipo} {mensagem.wamid}")
+    return Response(status_code=200)
+
+
+def _nao_elegivel(tipo_evento: str, mensagem: Mensagem) -> Response:
+    # Conversa pessoal ou de cliente antigo: nada dela fica no serviço. O log
+    # leva só o tipo do evento e o número mascarado, para dar para conferir a
+    # trava no Render; sem texto, sem wamid e sem o número inteiro.
+    print(f"Evento não elegível: {tipo_evento} {mascarar(mensagem.telefone)}")
+    # 200, e não 4xx: com erro a YCloud reenviaria o evento várias vezes.
     return Response(status_code=200)

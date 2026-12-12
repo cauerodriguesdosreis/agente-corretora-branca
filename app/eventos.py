@@ -17,6 +17,13 @@ MENSAGEM_DO_LEAD = "whatsapp.inbound_message.received"
 # Mensagem que a corretora mandou pelo app do WhatsApp Business (Coexistence).
 ECO_DA_CORRETORA = "whatsapp.smb.message.echoes"
 
+# Só esses dois tipos viram Mensagem; qualquer outro é ignorado sem salvar.
+# Isso inclui de propósito o histórico do app (whatsapp.smb.history) e a
+# sincronização de contatos: no número principal eles trazem anos de conversas
+# pessoais e de clientes antigos (ADR 0006). A lista é do que entra, e não do
+# que sai, para que um tipo novo da YCloud também fique de fora até alguém
+# decidir tratá-lo.
+
 # Mídias que podem vir com legenda: a legenda é o texto que a pessoa escreveu.
 TIPOS_COM_LEGENDA = ("image", "video", "document")
 
@@ -39,7 +46,11 @@ class Mensagem:
 
 
 def ler_evento(evento: Any) -> Mensagem | None:
-    """Lê um evento da YCloud. Devolve None quando não é mensagem que guardamos."""
+    """Lê um evento da YCloud. Devolve None quando não é mensagem que guardamos.
+
+    Ler não é guardar: se a mensagem pode ser salva quem decide é a trava de
+    elegibilidade (app/elegibilidade.py).
+    """
     if not isinstance(evento, dict):
         return None
 

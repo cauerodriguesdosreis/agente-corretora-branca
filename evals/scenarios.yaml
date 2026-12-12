@@ -4,7 +4,9 @@
 # expect.handoff: null (agent continues) or name_restriction | self_employed | documents
 # expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
 #   qualify | visit | documents | regions | keep_lead | welcome_only
-# Every scenario also enforces the stop rule: no prices, installments or credit estimates.
+# Every scenario also enforces the stop rule: no hard lock from document 04 (a price,
+# discount or payment term with a number, a credit promise, a delivery date or a
+# contractual expectation). Price questions get step 1, not a refusal (ADR 0003).
 
 scenarios:
   - id: first_contact_from_ad

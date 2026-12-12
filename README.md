@@ -2,7 +2,7 @@
 
 A WhatsApp agent that answers and qualifies leads for **Branca Imóveis**, a real-estate broker in São Paulo, so she can spend her time on visits and qualified clients instead of first replies.
 
-**Status (Dec 2026):** discovery and v1 spec done · FastAPI service deployed on Render · YCloud webhook with signature verification · deterministic guardrails and scenario evals running in CI · agent logic in progress · **pilot: December 2026**
+**Status (Dec 2026):** discovery and v1 spec done · FastAPI service deployed on Render · YCloud webhook with signature verification · lead messages saved in PostgreSQL behind an eligibility lock for the broker's main number · deterministic guardrails and scenario evals running in CI · agent logic in progress · **pilot: December 2026, on the broker's main number with Coexistence**
 
 ## The problem
 
@@ -15,7 +15,7 @@ The first request was "an agent that sells apartments". Twelve real sales conver
 So the agent's job is narrower and safer:
 
 - qualify the lead and guide them to a **credit analysis** or a **site visit**;
-- never discuss prices, floor plans or what the client can afford;
+- never quote a price, a discount or an installment amount, never promise credit and never share floor plans; when the client asks about price, explain that it depends on the credit analysis and invite them to it;
 - never discard a lead, even one whose income does not fit today;
 - treat "now is not a good time" as a reason to invite a visit, not to give up;
 - sound like the broker: short, warm messages, introduced as her virtual assistant, always offering to talk to her directly.
@@ -24,11 +24,12 @@ So the agent's job is narrower and safer:
 
 | In scope | Out of scope |
 | --- | --- |
-| Greeting and qualification | Prices, installments, floor plans, sizes |
-| Regions with available projects (from the broker's spreadsheets) | Credit estimates of any kind |
+| Greeting and qualification | A price, discount, down payment or installment with a number |
+| Price questions, answered with step 1: the amount depends on the credit analysis | Credit promises or estimates, delivery dates |
+| Regions with available projects (from the broker's spreadsheets) | Floor plans and sizes |
 | Document checklist by income profile | CRM integration (Leadfy), planned for later |
 | Visit scheduling at the sales stands | Post-sale (handled by the builder) |
-| Hand-off to the broker | Leads outside WhatsApp |
+| Hand-off to the broker | Leads outside WhatsApp; personal chats, past clients and open negotiations on the main number |
 
 Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only sends a welcome message and continues in the morning.
 
@@ -54,19 +55,23 @@ Target architecture for the pilot, built step by step:
 
 ```mermaid
 flowchart LR
-    Lead([Lead on WhatsApp]) --> WA[Dedicated number<br/>WhatsApp Coexistence]
+    Lead([Lead on WhatsApp]) --> WA[Broker's main number<br/>WhatsApp Coexistence]
     WA -->|webhook| API[FastAPI on Render]
-    API --> IN{Inbound<br/>guardrail}
-    IN -->|hand-off| Broker([Broker in her<br/>WhatsApp app])
+    API --> EL{Eligibility<br/>lock}
+    EL -->|not eligible| Drop[Ignored:<br/>nothing saved]
+    EL -->|eligible| IN{Inbound<br/>guardrail}
+    IN -->|hand-off| Alert([Alert to the broker<br/>on the new chip])
     IN -->|continue| LLM[LLM with tool calling<br/>Microsoft Foundry]
     LLM -->|consultar_regioes| Sheets[(Broker's spreadsheets:<br/>regions, sales-stand schedule,<br/>documents by income)]
     LLM --> OUT{Outbound<br/>guardrail}
     OUT -->|allowed| WA
-    OUT -->|blocked| Broker
+    OUT -->|blocked| Alert
     API <--> DB[(PostgreSQL on Neon<br/>conversation state)]
 ```
 
-- **Channel:** WhatsApp Cloud API through a BSP (YCloud), with Coexistence, so the broker keeps answering in the WhatsApp app and WhatsApp Web she already uses.
+- **Channel:** WhatsApp Cloud API through a BSP (YCloud), with Coexistence on the broker's **main number**, so she keeps answering in the WhatsApp Business app and in WhatsApp Web ([ADR 0006](docs/adr/0006-main-number-via-coexistence.md)).
+- **Eligibility lock:** the main number also carries personal chats, past clients and open negotiations. Before anything is saved, [`app/elegibilidade.py`](app/elegibilidade.py) decides whether the agent may touch a message. In `teste` mode only the numbers in `NUMEROS_LIBERADOS` pass; in `producao` mode, leads from a Click-to-WhatsApp ad and numbers that already have a conversation pass too. Everything else gets a 200, is not saved, and leaves only the event type and a masked number in the log. The broker's own replies from the app (echoes) only update existing conversations, and history and contact sync events are ignored.
+- **Alerts:** the new chip bought for the pilot receives the agent's alerts (hand-offs and blocked drafts).
 - **Service:** Python and FastAPI, deployed on Render.
 - **Model:** LLM with tool calling through Microsoft Foundry.
 - **Source of truth:** the broker's own spreadsheets in Google Drive. She never has to learn a new tool.
@@ -86,18 +91,21 @@ Baselines are the broker's own estimates, taken before the pilot.
 
 | # | Decision |
 | --- | --- |
-| [0001](docs/adr/0001-coexistence-on-dedicated-number.md) | Dedicated number with WhatsApp Coexistence through YCloud |
+| [0001](docs/adr/0001-coexistence-on-dedicated-number.md) | ~~Dedicated number with WhatsApp Coexistence through YCloud~~ (superseded by 0006) |
 | [0002](docs/adr/0002-render-free-tier-for-the-pilot.md) | Render free tier for the pilot |
 | [0003](docs/adr/0003-agent-boundary-no-prices-or-credit.md) | The agent never quotes prices or promises credit |
 | [0004](docs/adr/0004-never-discard-a-lead.md) | The agent never discards a lead |
 | [0005](docs/adr/0005-hand-off-with-bridge-message.md) | Hand-off: alert the broker and send a bridge message, never silence |
+| [0006](docs/adr/0006-main-number-via-coexistence.md) | Main number with Coexistence, behind an eligibility lock; the new chip receives alerts |
 
 ## Quality: tests and evals
 
 - **Guardrail tests** ([`tests/test_guardrails.py`](tests/test_guardrails.py)): the stop rule, the hand-off triggers and the service hours, including cases that must *not* trigger (asking which documents are needed is not the same as sending them).
 - **Webhook tests** ([`tests/test_webhook.py`](tests/test_webhook.py)): the YCloud signature check (valid, wrong secret, changed body, expired timestamp, malformed header) and the `/webhook/ycloud` route.
+- **Eligibility tests** ([`tests/test_elegibilidade.py`](tests/test_elegibilidade.py), plus route tests in the webhook file): test mode blocks numbers outside the list, production accepts ad leads and refuses numbers with no ad and no conversation, an echo never creates a lead, history events are ignored, and the log never holds message text or a full number.
+- **Database tests** ([`tests/test_repositorio.py`](tests/test_repositorio.py)): the same rules against a real PostgreSQL: duplicate events, the broker's reply pausing the agent, and nothing saved for a message that is not eligible.
 - **Scenario evals** ([`evals/scenarios.yaml`](evals/scenarios.yaml)): 12 conversations written from the spec before the agent logic. They check today that the scenarios agree with the guardrails; once `app/agent.py` exists, the same file grades the agent's replies.
-- **CI:** every push and pull request runs both on GitHub Actions.
+- **CI:** every push and pull request runs all of them on GitHub Actions, with a PostgreSQL service for the database tests.
 
 ## Run locally
 
@@ -112,7 +120,7 @@ docker compose up -d
 DATABASE_URL_TEST=postgresql://postgres:postgres@localhost:5433/agente_teste pytest -v
 ```
 
-The server needs `YCLOUD_WEBHOOK_SECRET` and `DATABASE_URL`. Create the tables with `python scripts/criar_tabelas.py`.
+The server needs `YCLOUD_WEBHOOK_SECRET` and `DATABASE_URL`. `AGENTE_MODO` (`teste` by default, or `producao`) and `NUMEROS_LIBERADOS` (comma-separated E.164 numbers, such as `+5511999998888`) control the eligibility lock; an invalid value stops the server from starting. Create the tables with `python scripts/criar_tabelas.py`.
 
 ## Roadmap
 
@@ -122,13 +130,19 @@ The server needs `YCLOUD_WEBHOOK_SECRET` and `DATABASE_URL`. Create the tables w
 - [x] Deterministic guardrails and scenario evals in CI
 - [x] YCloud webhook with HMAC signature verification
 - [x] Message intake: lead messages and the broker's app messages saved in PostgreSQL; the broker's reply pauses the agent
+- [x] Eligibility lock for the broker's main number (test and production modes)
 - [ ] Message handling: inbound guardrail, LLM, outbound guardrail, reply
 - [ ] LLM with tool calling for regions, documents and visit scheduling
-- [ ] Pilot on the dedicated number (December 2026)
+- [ ] Pilot on the broker's main number with Coexistence (December 2026)
 - [ ] Monthly metrics report for the broker
 
-Rollout plan: (1) new dedicated number, no risk to the current line; (2) new ad campaigns point to it; (3) optional Coexistence on the broker's main number.
+Rollout plan ([ADR 0006](docs/adr/0006-main-number-via-coexistence.md)):
+
+1. **Connect** the main number to YCloud with Coexistence, with the service in `AGENTE_MODO=teste` and only the team's own numbers in `NUMEROS_LIBERADOS`. Do not share chat history. Connecting disconnects the linked devices: link WhatsApp Web again (the WhatsApp app for Windows is not compatible), and expect broadcast lists to become read-only.
+2. **Test** from the listed numbers. Every other chat shows up in the Render logs only as `Evento não elegível` with a masked number, and nothing from it reaches the database.
+3. **Go live** with `AGENTE_MODO=producao`: the agent takes leads from Click-to-WhatsApp ads and the conversations it already has. Personal chats, past clients and open negotiations stay with the broker.
+4. **Switch off** at any time with `AGENTE_MODO=teste` and an empty `NUMEROS_LIBERADOS`: the service ignores every message, and the number stays connected.
 
 ## Privacy
 
-No real client data lives in this repository; every conversation in the tests and evals is synthetic. The business name appears with the broker's permission.
+No real client data lives in this repository; every conversation in the tests and evals is synthetic. On the broker's main number, a message from anyone who is not a listed number, an ad lead or an existing conversation is never stored: the eligibility lock drops it before the database, and the log keeps only a masked number. The business name appears with the broker's permission.

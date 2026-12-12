@@ -1,6 +1,6 @@
 # 0001. Dedicated number with WhatsApp Coexistence through YCloud
 
-- **Status:** accepted
+- **Status:** superseded by [0006](0006-main-number-via-coexistence.md)
 - **Date:** 2026-12-03
 
 ## Context

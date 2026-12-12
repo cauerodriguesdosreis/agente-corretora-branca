@@ -35,6 +35,10 @@ TIMEOUT_SEGUNDOS = 20
 VARIAVEIS = ("FOUNDRY_ENDPOINT", "FOUNDRY_API_KEY", "FOUNDRY_DEPLOYMENT")
 
 
+class RespostaIncompleta(Exception):
+    """A IA parou antes de terminar: limite de tokens ou filtro de conteúdo."""
+
+
 class ClienteLLM(Protocol):
     def completar(self, mensagens: list[dict[str, str]]) -> str:
         """Recebe as mensagens no formato do chat (role/content) e devolve o texto."""
@@ -100,7 +104,13 @@ class ClienteFoundry:
             f"IA: tokens_entrada={uso.prompt_tokens if uso else '?'} "
             f"tokens_saida={uso.completion_tokens if uso else '?'} latencia_ms={latencia_ms}"
         )
-        return resposta.choices[0].message.content or ""
+        escolha = resposta.choices[0]
+        # "length": cortada no meio de uma frase, talvez sem a pergunta que
+        # leva ao próximo passo. "content_filter": o Foundry barrou o texto.
+        # Nenhuma das duas vai para o lead; quem chama trata como falha.
+        if escolha.finish_reason in ("length", "content_filter"):
+            raise RespostaIncompleta(escolha.finish_reason)
+        return escolha.message.content or ""
 
 
 _padrao: ClienteFoundry | None = None

@@ -9,6 +9,7 @@ from app.llm import (
     MAX_TOKENS_SAIDA,
     TEMPERATURA,
     ClienteFoundry,
+    RespostaIncompleta,
     ConfiguracaoFoundry,
     ler_configuracao,
 )
@@ -19,14 +20,14 @@ CONFIG = ConfiguracaoFoundry(
 TEXTO_DO_LEAD = "Oi, tenho interesse no apartamento"
 
 
-def resposta_do_chat(texto: str) -> dict:
+def resposta_do_chat(texto: str, finish_reason: str = "stop") -> dict:
     return {
         "id": "chatcmpl-teste",
         "object": "chat.completion",
         "created": 0,
         "model": "modelo-teste",
         "choices": [
-            {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": texto}}
+            {"index": 0, "finish_reason": finish_reason, "message": {"role": "assistant", "content": texto}}
         ],
         "usage": {"prompt_tokens": 812, "completion_tokens": 41, "total_tokens": 853},
     }
@@ -102,3 +103,14 @@ def test_variavel_faltando_derruba_a_subida(variavel):
 def test_endpoint_sem_https_derruba_a_subida():
     with pytest.raises(RuntimeError, match="FOUNDRY_ENDPOINT"):
         ler_configuracao({**AMBIENTE, "FOUNDRY_ENDPOINT": "recurso.openai.azure.com"})
+
+
+@pytest.mark.parametrize("motivo", ["length", "content_filter"])
+def test_resposta_cortada_ou_filtrada_nao_volta_como_texto(motivo):
+    transporte = httpx2.MockTransport(
+        lambda pedido: httpx2.Response(200, json=resposta_do_chat("Oie! Você já fez", finish_reason=motivo))
+    )
+    cliente = ClienteFoundry(CONFIG, http_client=httpx2.Client(transport=transporte))
+
+    with pytest.raises(RespostaIncompleta, match=motivo):
+        cliente.completar([{"role": "user", "content": TEXTO_DO_LEAD}])

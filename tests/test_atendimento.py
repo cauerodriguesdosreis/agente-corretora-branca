@@ -337,3 +337,16 @@ async def test_mensagem_gravada_durante_o_envio_ainda_e_respondida(banco, envio,
     await atender(segunda["mensagem"])
 
     assert len(envio.enviados) == 4
+
+
+async def test_resposta_incompleta_da_ia_nao_e_enviada(banco, envio, capsys):
+    from app.llm import RespostaIncompleta
+
+    class IACortada:
+        def completar(self, mensagens):
+            raise RespostaIncompleta("length")
+
+    await processar(banco.gravar_do_lead("Oi"), espera=0, llm=IACortada(), enviar=envio, agora=lambda: DE_DIA)
+
+    assert envio.enviados == []
+    assert f"Falha no atendimento: RespostaIncompleta {NUMERO_MASCARADO}" in capsys.readouterr().out

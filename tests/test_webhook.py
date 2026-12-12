@@ -13,7 +13,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from app import repositorio
+from app import atendimento, repositorio
 from app.main import app
 from app.repositorio import Resultado
 from app.webhook import TOLERANCIA_SEGUNDOS, assinatura_valida
@@ -66,7 +66,24 @@ def postar(cliente, evento: dict):
 
 
 @pytest.fixture
-def cliente(monkeypatch):
+def agendados(monkeypatch):
+    """Mensagens que o webhook mandou processar em background.
+
+    Troca atendimento.processar por um registro: o fluxo do atendimento tem
+    os próprios testes (tests/test_atendimento.py), e aqui só importa o que a
+    rota agenda.
+    """
+    lista = []
+
+    async def registrar(mensagem):
+        lista.append(mensagem)
+
+    monkeypatch.setattr(atendimento, "processar", registrar)
+    return lista
+
+
+@pytest.fixture
+def cliente(monkeypatch, agendados):
     monkeypatch.setenv("YCLOUD_WEBHOOK_SECRET", SEGREDO)
     # Começa sempre do padrão, mesmo se o terminal de quem roda tiver as variáveis.
     monkeypatch.delenv("AGENTE_MODO", raising=False)

@@ -5,6 +5,8 @@ quando a YCloud reenvia o mesmo evento ou manda dois ao mesmo tempo.
 """
 
 import os
+from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 
 import psycopg
@@ -156,3 +158,104 @@ def estado_da_conversa(conexao: psycopg.Connection, telefone: str) -> str | None
         "SELECT estado FROM conversas WHERE telefone = %s", (telefone,)
     ).fetchone()
     return linha[0] if linha else None
+
+
+# --- leitura e escrita do atendimento (app/atendimento.py) ------------------
+#
+# Funções que recebem a conexão, para os testes rodarem o SQL contra o
+# PostgreSQL. O atendimento chama todas por executar(), que abre a conexão.
+
+
+@dataclass(frozen=True)
+class Registro:
+    """Mensagem já gravada, como o agente a lê (ver agent.MensagemDaConversa)."""
+
+    autor: str
+    tipo: str
+    texto: str | None
+
+
+@dataclass(frozen=True)
+class Situacao:
+    estado: str | None
+    # wamid da mensagem do lead gravada por último (ordem de gravação, não de
+    # sendTime): é com ele que o atendimento sabe se chegou mensagem mais nova.
+    ultima_do_lead: str | None
+
+
+def executar(funcao, *args):
+    """Abre uma conexão, roda funcao(conexao, *args) e fecha."""
+    with conectar() as conexao:
+        return funcao(conexao, *args)
+
+
+def situacao(conexao: psycopg.Connection, telefone: str) -> Situacao:
+    linha = conexao.execute(
+        """
+        SELECT
+            (SELECT estado FROM conversas WHERE telefone = %s),
+            (SELECT wamid FROM mensagens
+             WHERE telefone = %s AND autor = 'lead'
+             ORDER BY id DESC LIMIT 1)
+        """,
+        (telefone, telefone),
+    ).fetchone()
+    return Situacao(estado=linha[0], ultima_do_lead=linha[1])
+
+
+def ultimas_mensagens(conexao: psycopg.Connection, telefone: str, limite: int) -> list[Registro]:
+    """As últimas `limite` mensagens da conversa, da mais antiga para a mais nova."""
+    linhas = conexao.execute(
+        """
+        SELECT autor, tipo, texto FROM (
+            SELECT id, autor, tipo, texto FROM mensagens
+            WHERE telefone = %s ORDER BY id DESC LIMIT %s
+        ) AS recentes
+        ORDER BY id
+        """,
+        (telefone, limite),
+    ).fetchall()
+    return [Registro(*linha) for linha in linhas]
+
+
+def passar_para_corretora(conexao: psycopg.Connection, telefone: str) -> None:
+    # Mesmo efeito do eco: o agente fica em silêncio nessa conversa até ser
+    # reativado. O WHERE mantém atualizado_em na hora em que ela assumiu.
+    conexao.execute(
+        """
+        UPDATE conversas SET estado = 'corretora', atualizado_em = now()
+        WHERE telefone = %s AND estado <> 'corretora'
+        """,
+        (telefone,),
+    )
+
+
+def registrar_envio(conexao: psycopg.Connection, telefone: str, wamid: str, texto: str) -> None:
+    """Grava um balão que o agente enviou, com o wamid que a YCloud devolveu.
+
+    Com o wamid gravado, um eco ou reenvio dessa mesma mensagem cai no ON
+    CONFLICT e não muda o estado da conversa.
+    """
+    conexao.execute(
+        """
+        INSERT INTO mensagens (wamid, telefone, autor, tipo, texto)
+        VALUES (%s, %s, 'agente', 'text', %s)
+        ON CONFLICT (wamid) DO NOTHING
+        """,
+        (wamid, telefone, texto),
+    )
+
+
+def agente_enviou_desde(
+    conexao: psycopg.Connection, telefone: str, texto: str, desde: datetime
+) -> bool:
+    """True se o agente já mandou exatamente esse texto a esse número desde `desde`."""
+    linha = conexao.execute(
+        """
+        SELECT 1 FROM mensagens
+        WHERE telefone = %s AND autor = 'agente' AND texto = %s AND recebida_em >= %s
+        LIMIT 1
+        """,
+        (telefone, texto, desde),
+    ).fetchone()
+    return linha is not None

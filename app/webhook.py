@@ -5,10 +5,10 @@ import json
 import os
 import time
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
-from app import repositorio
-from app.elegibilidade import Decisao, decidir, ler_configuracao, mascarar
+from app import atendimento, repositorio
+from app.elegibilidade import Decisao, decidir, ler_configuracao, mascarar, pode_responder
 from app.eventos import Mensagem, ler_evento
 from app.repositorio import Resultado
 
@@ -42,7 +42,7 @@ def segredo_do_webhook() -> str:
     return segredo
 
 @router.post("/webhook/ycloud")
-async def receber_evento_ycloud(request: Request):
+async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTasks):
     corpo_cru = await request.body()
     segredo = segredo_do_webhook()
     if not assinatura_valida(request.headers.get("YCloud-Signature"), corpo_cru, segredo):
@@ -65,7 +65,8 @@ async def receber_evento_ycloud(request: Request):
     # Trava do número principal (ADR 0006), antes de qualquer gravação. A
     # configuração já foi validada na subida; ler de novo a cada evento custa
     # nada e deixa os testes trocarem o modo com monkeypatch.
-    decisao = decidir(mensagem, ler_configuracao())
+    config = ler_configuracao()
+    decisao = decidir(mensagem, config)
     if decisao is Decisao.IGNORAR:
         return _nao_elegivel(evento["type"], mensagem)
 
@@ -83,6 +84,17 @@ async def receber_evento_ycloud(request: Request):
     # para os logs do Render.
     situacao = "salva" if resultado is Resultado.SALVA else "repetida, ignorada"
     print(f"Mensagem {situacao}: {mensagem.autor} {mensagem.tipo} {mensagem.wamid}")
+
+    # Só mensagem do lead gravada agora: um reenvio da YCloud (REPETIDA) já
+    # teve o seu processamento, e o eco é a corretora falando. O modo decide
+    # se esse número pode receber resposta (observacao grava sem responder).
+    # O 200 sai antes: a IA leva segundos e a YCloud reenviaria o evento.
+    if (
+        resultado is Resultado.SALVA
+        and mensagem.autor == "lead"
+        and pode_responder(mensagem.telefone, config)
+    ):
+        background_tasks.add_task(atendimento.processar, mensagem)
     return Response(status_code=200)
 
 

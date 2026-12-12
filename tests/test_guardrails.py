@@ -31,6 +31,9 @@ from app.guardrails import (
         ("Você ganha subsídio do governo", "financing_promise"),
         ("Seu crédito vai ser aprovado", "approval_promise"),
         ("Seu crédito aprovado sai rapidinho", "approval_promise"),
+        ("A Caixa vai aprovar seu financiamento", "approval_promise"),
+        # "se" longe do verbo não é pergunta: continua promessa.
+        ("Se você quiser, o crédito vai ser aprovado", "approval_promise"),
         ("A Caixa libera até 200 mil", "amount_in_words"),
         ("A Caixa libera o financiamento pra você", "caixa_release"),
         # Lock 3: construction delivery date.
@@ -57,6 +60,11 @@ def test_blocks_hard_locks(reply, rule):
         "A parcela depende do que a Caixa aprova pro seu perfil.",
         "O quanto a Caixa libera depende da análise de crédito.",
         "A análise mostra quanto você consegue financiar.",
+        # "se" (ou "quanto") antes da aprovação é pergunta que a análise responde.
+        "Pra saber se o crédito vai ser aprovado, o primeiro passo é a análise.",
+        "Pra saber se o crédito sai aprovado, o primeiro passo é a análise.",
+        "A análise mostra se você vai ser aprovado.",
+        "A análise mostra se a Caixa vai aprovar.",
     ],
 )
 def test_allows_step_one_replies(reply):

@@ -18,3 +18,25 @@ def exemplo():
         return json.loads((EXEMPLOS / f"{nome}.json").read_text(encoding="utf-8"))
 
     return carregar
+
+
+@pytest.fixture
+def evento(exemplo):
+    """Exemplo da YCloud com o número do lead trocado por um número no formato real.
+
+    Os exemplos da documentação usam "CUSTOMER-PHONE-NUMBER", que não é E.164 e
+    não serve para testar NUMEROS_LIBERADOS. Os números dos testes são fictícios.
+    """
+
+    def montar(nome: str, telefone: str, texto: str | None = None) -> dict:
+        ev = exemplo(nome)
+        if "whatsappInboundMessage" in ev:
+            dados, campo = ev["whatsappInboundMessage"], "from"  # o lead escreveu
+        else:
+            dados, campo = ev["whatsappMessage"], "to"  # eco: o lead é o destinatário
+        dados[campo] = telefone
+        if texto is not None:
+            dados["text"] = {"body": texto}
+        return ev
+
+    return montar

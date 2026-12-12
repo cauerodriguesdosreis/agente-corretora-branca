@@ -1,17 +1,21 @@
 """Automated version of scripts/simular_ycloud.py.
 
 Checks the YCloud signature (HMAC-SHA256 over "<timestamp>.<raw body>")
-without starting the server by hand.
+without starting the server by hand, and the eligibility lock of the main
+number (ADR 0006) with an in-memory stand-in for the database.
 """
 
 import hashlib
 import hmac
+import json
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app import repositorio
 from app.main import app
+from app.repositorio import Resultado
 from app.webhook import TOLERANCIA_SEGUNDOS, assinatura_valida
 
 SEGREDO = "segredo-de-teste"
@@ -52,9 +56,21 @@ def test_cabecalho_ausente_ou_malformado_e_recusado(cabecalho):
 # --- rota POST /webhook/ycloud -------------------------------------------------
 
 
+def postar(cliente, evento: dict):
+    corpo = json.dumps(evento).encode()
+    return cliente.post(
+        "/webhook/ycloud",
+        content=corpo,
+        headers={"Content-Type": "application/json", "YCloud-Signature": assinar(corpo)},
+    )
+
+
 @pytest.fixture
 def cliente(monkeypatch):
     monkeypatch.setenv("YCLOUD_WEBHOOK_SECRET", SEGREDO)
+    # Começa sempre do padrão, mesmo se o terminal de quem roda tiver as variáveis.
+    monkeypatch.delenv("AGENTE_MODO", raising=False)
+    monkeypatch.delenv("NUMEROS_LIBERADOS", raising=False)
     return TestClient(app)
 
 
@@ -90,3 +106,165 @@ def test_rota_recusa_corpo_que_nao_e_json(cliente):
     corpo = b"nao e json"
     resposta = cliente.post("/webhook/ycloud", content=corpo, headers={"YCloud-Signature": assinar(corpo)})
     assert resposta.status_code == 400
+
+
+@pytest.mark.parametrize(
+    "variavel, valor",
+    [("AGENTE_MODO", "produção"), ("NUMEROS_LIBERADOS", "11999998888")],
+)
+def test_servidor_nao_sobe_com_elegibilidade_invalida(monkeypatch, variavel, valor):
+    monkeypatch.setenv("YCLOUD_WEBHOOK_SECRET", SEGREDO)
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nao-conecta-na-subida")
+    monkeypatch.setenv(variavel, valor)
+    with pytest.raises(RuntimeError, match=variavel):
+        with TestClient(app):
+            pass
+
+
+# --- trava de elegibilidade (número principal, ADR 0006) ---------------------
+
+LEAD = "+5511999998888"
+OUTRO = "+5521988887777"
+TEXTO_PESSOAL = "Oi amor, chego às 19h"
+
+
+class BancoFalso:
+    """Faz o papel de repositorio.salvar em memória.
+
+    Responde a exigir_conversa como o SQL; a regra do próprio SQL é testada
+    contra o PostgreSQL em tests/test_repositorio.py.
+    """
+
+    def __init__(self, conversas=()):
+        self.conversas = set(conversas)
+        self.chamadas = []
+        self.salvas = []
+
+    def salvar(self, mensagem, exigir_conversa=False):
+        self.chamadas.append((mensagem, exigir_conversa))
+        if exigir_conversa and mensagem.telefone not in self.conversas:
+            return Resultado.SEM_CONVERSA
+        self.salvas.append(mensagem)
+        self.conversas.add(mensagem.telefone)
+        return Resultado.SALVA
+
+
+@pytest.fixture
+def banco(monkeypatch):
+    falso = BancoFalso()
+    monkeypatch.setattr(repositorio, "salvar", falso.salvar)
+    return falso
+
+
+def test_modo_teste_bloqueia_numero_fora_da_lista(cliente, banco, evento, monkeypatch):
+    monkeypatch.setenv("AGENTE_MODO", "teste")
+    monkeypatch.setenv("NUMEROS_LIBERADOS", OUTRO)
+
+    assert postar(cliente, evento("inbound_texto", LEAD)).status_code == 200
+    assert banco.chamadas == []  # nem abre conexão com o banco
+
+
+def test_modo_teste_processa_numero_liberado(cliente, banco, evento, monkeypatch):
+    monkeypatch.setenv("NUMEROS_LIBERADOS", f"{OUTRO},{LEAD}")
+
+    assert postar(cliente, evento("inbound_texto", LEAD)).status_code == 200
+    assert [m.telefone for m in banco.salvas] == [LEAD]
+
+
+def test_sem_agente_modo_vale_o_modo_teste(cliente, banco, evento):
+    # Lead de anúncio, que passaria em produção: sem a variável, não passa.
+    assert postar(cliente, evento("inbound_anuncio", LEAD)).status_code == 200
+    assert banco.chamadas == []
+
+
+def test_producao_aceita_lead_de_anuncio(cliente, banco, evento, monkeypatch):
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+
+    assert postar(cliente, evento("inbound_anuncio", LEAD)).status_code == 200
+    mensagem, exigir_conversa = banco.chamadas[0]
+    assert exigir_conversa is False
+    assert banco.salvas == [mensagem]
+
+
+def test_producao_recusa_numero_sem_anuncio_e_sem_conversa(cliente, banco, evento, monkeypatch):
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+
+    assert postar(cliente, evento("inbound_texto", LEAD)).status_code == 200
+    assert banco.chamadas[0][1] is True  # pediu para gravar só se houver conversa
+    assert banco.salvas == []
+
+
+def test_producao_aceita_numero_que_ja_tem_conversa(cliente, banco, evento, monkeypatch):
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    banco.conversas.add(LEAD)
+
+    assert postar(cliente, evento("inbound_texto", LEAD)).status_code == 200
+    assert [m.telefone for m in banco.salvas] == [LEAD]
+
+
+@pytest.mark.parametrize("modo", ["teste", "producao"])
+def test_eco_de_numero_desconhecido_nao_cria_nada(cliente, banco, evento, monkeypatch, modo):
+    # Liberado de propósito: nem assim o eco cria lead.
+    monkeypatch.setenv("AGENTE_MODO", modo)
+    monkeypatch.setenv("NUMEROS_LIBERADOS", LEAD)
+
+    assert postar(cliente, evento("eco_texto", LEAD)).status_code == 200
+    assert banco.chamadas[0][1] is True
+    assert banco.salvas == []
+
+
+def test_eco_de_conversa_existente_e_salvo(cliente, banco, evento, monkeypatch):
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    banco.conversas.add(LEAD)
+
+    assert postar(cliente, evento("eco_texto", LEAD)).status_code == 200
+    assert [m.autor for m in banco.salvas] == ["corretora"]
+
+
+@pytest.mark.parametrize("modo", ["teste", "producao"])
+def test_log_do_nao_elegivel_nao_tem_texto_nem_numero_completo(cliente, banco, evento, monkeypatch, capsys, modo):
+    # Teste: barrado antes do banco. Produção: barrado por não ter conversa.
+    monkeypatch.setenv("AGENTE_MODO", modo)
+    ev = evento("inbound_texto", LEAD, texto=TEXTO_PESSOAL)
+
+    assert postar(cliente, ev).status_code == 200
+    log = capsys.readouterr().out
+    assert log.strip() == "Evento não elegível: whatsapp.inbound_message.received +55119****8888"
+    assert LEAD not in log
+    assert "chego" not in log
+    assert ev["whatsappInboundMessage"]["wamid"] not in log
+    assert banco.salvas == []
+
+
+def historico_do_app():
+    # Sintético, no formato do evento de histórico da YCloud (whatsapp.smb.history):
+    # traz conversas antigas do app, com número e texto.
+    return {
+        "id": "evt_historico",
+        "type": "whatsapp.smb.history",
+        "apiVersion": "v2",
+        "phase": 0,
+        "progress": 50,
+        "whatsappMessage": {"wamid": "wamid.antiga", "from": LEAD, "type": "text", "text": {"body": TEXTO_PESSOAL}},
+    }
+
+
+@pytest.mark.parametrize("modo", ["teste", "producao"])
+def test_historico_do_app_e_ignorado_sem_salvar(cliente, banco, monkeypatch, capsys, modo):
+    monkeypatch.setenv("AGENTE_MODO", modo)
+    monkeypatch.setenv("NUMEROS_LIBERADOS", LEAD)
+
+    assert postar(cliente, historico_do_app()).status_code == 200
+    assert banco.chamadas == []
+    assert capsys.readouterr().out.strip() == "Evento ignorado: whatsapp.smb.history"
+
+
+@pytest.mark.parametrize("tipo", ["whatsapp.smb.contacts", "whatsapp.smb.app_state_sync", "contact.created"])
+def test_tipo_fora_da_lista_e_ignorado_sem_salvar(cliente, banco, monkeypatch, tipo):
+    # A YCloud não documenta o nome do evento de sincronização de contatos;
+    # qualquer tipo que não seja mensagem do lead ou eco fica de fora.
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    evento = {**historico_do_app(), "type": tipo}
+
+    assert postar(cliente, evento).status_code == 200
+    assert banco.chamadas == []

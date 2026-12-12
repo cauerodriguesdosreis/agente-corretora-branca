@@ -9,7 +9,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
 from app import atendimento, repositorio
 from app.elegibilidade import Decisao, decidir, ler_configuracao, mascarar, pode_responder
-from app.eventos import Mensagem, ler_evento
+from app.eventos import TIPO_REACAO, Mensagem, ler_evento
 from app.repositorio import Resultado
 
 router = APIRouter()
@@ -92,6 +92,7 @@ async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTa
     if (
         resultado is Resultado.SALVA
         and mensagem.autor == "lead"
+        and mensagem.tipo != TIPO_REACAO
         and pode_responder(mensagem.telefone, config)
     ):
         background_tasks.add_task(atendimento.processar, mensagem)

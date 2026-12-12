@@ -260,3 +260,12 @@ def test_agente_enviou_desde(conexao, exemplo):
     assert agente_enviou_desde(conexao, TELEFONE, "Boas-vindas", agora - timedelta(hours=1)) is True
     assert agente_enviou_desde(conexao, TELEFONE, "Boas-vindas", agora + timedelta(minutes=1)) is False
     assert agente_enviou_desde(conexao, TELEFONE, "Outro texto", agora - timedelta(hours=1)) is False
+
+
+def test_reacao_nao_conta_como_ultima_do_lead_nem_entra_no_historico(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, replace(msg, wamid="w1", texto="Quanto custa?"))
+    salvar_mensagem(conexao, replace(msg, wamid="w2", tipo="reaction", texto=None))
+
+    assert situacao(conexao, TELEFONE).ultima_do_lead == "w1"
+    assert [r.wamid for r in ultimas_mensagens(conexao, TELEFONE, 10)] == ["w1"]

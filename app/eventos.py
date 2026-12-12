@@ -24,6 +24,11 @@ ECO_DA_CORRETORA = "whatsapp.smb.message.echoes"
 # que sai, para que um tipo novo da YCloud também fique de fora até alguém
 # decidir tratá-lo.
 
+# Reação (👍 numa mensagem) fica gravada, mas não é fala do lead: não pede
+# resposta, não entra no histórico da IA e não conta como a mensagem mais
+# nova do lead, senão desbancaria a pergunta que ele acabou de mandar.
+TIPO_REACAO = "reaction"
+
 # Mídias que podem vir com legenda: a legenda é o texto que a pessoa escreveu.
 TIPOS_COM_LEGENDA = ("image", "video", "document")
 

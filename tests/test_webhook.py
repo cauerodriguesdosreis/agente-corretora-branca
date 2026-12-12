@@ -368,3 +368,16 @@ def test_eco_da_corretora_nao_agenda_resposta(cliente, banco, agendados, evento,
     assert postar(cliente, evento("eco_texto", LEAD)).status_code == 200
     assert len(banco.salvas) == 1
     assert agendados == []
+
+
+def test_reacao_do_lead_e_gravada_sem_agendar_resposta(cliente, banco, agendados, evento, monkeypatch):
+    monkeypatch.setenv("NUMEROS_LIBERADOS", LEAD)
+    ev = evento("inbound_texto", LEAD)
+    dados = ev["whatsappInboundMessage"]
+    dados.pop("text")
+    dados["type"] = "reaction"
+    dados["reaction"] = {"message_id": "wamid.do_agente", "emoji": "👍"}
+
+    assert postar(cliente, ev).status_code == 200
+    assert [m.tipo for m in banco.salvas] == ["reaction"]
+    assert agendados == []

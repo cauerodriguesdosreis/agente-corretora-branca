@@ -12,7 +12,7 @@ from enum import Enum
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app.eventos import Mensagem
+from app.eventos import TIPO_REACAO, Mensagem
 
 
 class Resultado(str, Enum):
@@ -196,25 +196,25 @@ def situacao(conexao: psycopg.Connection, telefone: str) -> Situacao:
         SELECT
             (SELECT estado FROM conversas WHERE telefone = %s),
             (SELECT wamid FROM mensagens
-             WHERE telefone = %s AND autor = 'lead'
+             WHERE telefone = %s AND autor = 'lead' AND tipo <> %s
              ORDER BY id DESC LIMIT 1)
         """,
-        (telefone, telefone),
+        (telefone, telefone, TIPO_REACAO),
     ).fetchone()
     return Situacao(estado=linha[0], ultima_do_lead=linha[1])
 
 
 def ultimas_mensagens(conexao: psycopg.Connection, telefone: str, limite: int) -> list[Registro]:
-    """As últimas `limite` mensagens da conversa, da mais antiga para a mais nova."""
+    """As últimas `limite` mensagens da conversa, da mais antiga para a mais nova (sem reações)."""
     linhas = conexao.execute(
         """
         SELECT autor, tipo, texto, wamid FROM (
             SELECT id, autor, tipo, texto, wamid FROM mensagens
-            WHERE telefone = %s ORDER BY id DESC LIMIT %s
+            WHERE telefone = %s AND tipo <> %s ORDER BY id DESC LIMIT %s
         ) AS recentes
         ORDER BY id
         """,
-        (telefone, limite),
+        (telefone, TIPO_REACAO, limite),
     ).fetchall()
     return [Registro(*linha) for linha in linhas]
 

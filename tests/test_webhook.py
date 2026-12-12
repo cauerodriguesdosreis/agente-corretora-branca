@@ -111,6 +111,44 @@ def test_servidor_nao_sobe_sem_segredo(monkeypatch):
             pass
 
 
+AMBIENTE_COMPLETO = {
+    "YCLOUD_WEBHOOK_SECRET": SEGREDO,
+    "DATABASE_URL": "postgresql://nao-conecta-na-subida",
+    "FOUNDRY_ENDPOINT": "https://recurso.openai.azure.com",
+    "FOUNDRY_API_KEY": "chave",
+    "FOUNDRY_DEPLOYMENT": "modelo",
+    "YCLOUD_API_KEY": "chave",
+    "WHATSAPP_NUMERO_EMPRESA": "+5511900001111",
+}
+
+
+def test_servidor_sobe_com_todas_as_variaveis(monkeypatch):
+    for nome, valor in AMBIENTE_COMPLETO.items():
+        monkeypatch.setenv(nome, valor)
+    with TestClient(app) as cliente:
+        assert cliente.get("/health").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "variavel, valor",
+    [
+        ("FOUNDRY_ENDPOINT", ""),
+        ("FOUNDRY_API_KEY", ""),
+        ("FOUNDRY_DEPLOYMENT", ""),
+        ("YCLOUD_API_KEY", ""),
+        ("WHATSAPP_NUMERO_EMPRESA", ""),
+        ("WHATSAPP_NUMERO_EMPRESA", "11900001111"),
+    ],
+)
+def test_servidor_nao_sobe_sem_ia_ou_envio(monkeypatch, variavel, valor):
+    for nome, v in AMBIENTE_COMPLETO.items():
+        monkeypatch.setenv(nome, v)
+    monkeypatch.setenv(variavel, valor)
+    with pytest.raises(RuntimeError, match=variavel):
+        with TestClient(app):
+            pass
+
+
 def test_servidor_nao_sobe_sem_banco(monkeypatch):
     monkeypatch.setenv("YCLOUD_WEBHOOK_SECRET", SEGREDO)
     monkeypatch.delenv("DATABASE_URL", raising=False)
@@ -161,6 +199,8 @@ class BancoFalso:
         self.chamadas.append((mensagem, exigir_conversa))
         if exigir_conversa and mensagem.telefone not in self.conversas:
             return Resultado.SEM_CONVERSA
+        if any(m.wamid == mensagem.wamid for m in self.salvas):
+            return Resultado.REPETIDA
         self.salvas.append(mensagem)
         self.conversas.add(mensagem.telefone)
         return Resultado.SALVA
@@ -285,3 +325,46 @@ def test_tipo_fora_da_lista_e_ignorado_sem_salvar(cliente, banco, monkeypatch, t
 
     assert postar(cliente, evento).status_code == 200
     assert banco.chamadas == []
+
+
+# --- quem recebe resposta (atendimento em background) --------------------------
+
+
+@pytest.mark.parametrize(
+    "modo, liberados, nome, agenda",
+    [
+        ("teste", LEAD, "inbound_texto", True),
+        ("observacao", LEAD, "inbound_texto", True),
+        ("observacao", OUTRO, "inbound_anuncio", False),  # grava, mas não responde
+        ("producao", OUTRO, "inbound_anuncio", True),
+    ],
+)
+def test_webhook_agenda_resposta_conforme_o_modo(
+    cliente, banco, agendados, evento, monkeypatch, modo, liberados, nome, agenda
+):
+    monkeypatch.setenv("AGENTE_MODO", modo)
+    monkeypatch.setenv("NUMEROS_LIBERADOS", liberados)
+
+    assert postar(cliente, evento(nome, LEAD)).status_code == 200
+    assert [m.telefone for m in banco.salvas] == [LEAD]
+    assert [m.telefone for m in agendados] == ([LEAD] if agenda else [])
+
+
+def test_reenvio_da_ycloud_nao_agenda_de_novo(cliente, banco, agendados, evento, monkeypatch):
+    monkeypatch.setenv("NUMEROS_LIBERADOS", LEAD)
+    ev = evento("inbound_texto", LEAD)
+
+    postar(cliente, ev)
+    postar(cliente, ev)
+
+    assert len(banco.salvas) == 1
+    assert len(agendados) == 1
+
+
+def test_eco_da_corretora_nao_agenda_resposta(cliente, banco, agendados, evento, monkeypatch):
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    banco.conversas.add(LEAD)
+
+    assert postar(cliente, evento("eco_texto", LEAD)).status_code == 200
+    assert len(banco.salvas) == 1
+    assert agendados == []

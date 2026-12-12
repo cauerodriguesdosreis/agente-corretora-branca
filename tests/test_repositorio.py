@@ -7,11 +7,24 @@ aponte DATABASE_URL_TEST para o Neon.
 
 import os
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from app.eventos import ler_evento
-from app.repositorio import Resultado, conectar, estado_da_conversa, salvar_mensagem
+from app.repositorio import (
+    Registro,
+    Resultado,
+    Situacao,
+    agente_enviou_desde,
+    conectar,
+    estado_da_conversa,
+    passar_para_corretora,
+    registrar_envio,
+    salvar_mensagem,
+    situacao,
+    ultimas_mensagens,
+)
 from scripts.criar_tabelas import aplicar_schema
 
 URL = os.environ.get("DATABASE_URL_TEST")
@@ -135,6 +148,14 @@ def postar(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", URL)
     monkeypatch.delenv("AGENTE_MODO", raising=False)
     monkeypatch.delenv("NUMEROS_LIBERADOS", raising=False)
+
+    # Sem atendimento em background: aqui só importa o que a rota grava.
+    from app import atendimento
+
+    async def nao_atender(mensagem):
+        pass
+
+    monkeypatch.setattr(atendimento, "processar", nao_atender)
     cliente = TestClient(app)
 
     def enviar(evento):
@@ -181,3 +202,61 @@ def test_rota_producao_segue_a_conversa_depois_do_anuncio(conexao, exemplo, post
 
     assert contar(conexao, "mensagens") == 3
     assert estado_da_conversa(conexao, "CUSTOMER-PHONE-NUMBER") == "corretora"
+
+
+# --- funções do atendimento ----------------------------------------------------
+
+TELEFONE = "CUSTOMER-PHONE-NUMBER"  # o número dos exemplos da YCloud
+
+
+def test_situacao_sem_conversa(conexao):
+    assert situacao(conexao, TELEFONE) == Situacao(estado=None, ultima_do_lead=None)
+
+
+def test_situacao_traz_estado_e_ultima_mensagem_do_lead(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, msg)
+    salvar_mensagem(conexao, replace(msg, wamid="wamid.segunda"))
+    registrar_envio(conexao, TELEFONE, "wamid.agente", "Oie!")  # do agente não conta
+
+    assert situacao(conexao, TELEFONE) == Situacao(estado="agente", ultima_do_lead="wamid.segunda")
+
+
+def test_ultimas_mensagens_em_ordem_e_com_limite(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, replace(msg, wamid="w1", texto="um"))
+    registrar_envio(conexao, TELEFONE, "w2", "dois")
+    salvar_mensagem(conexao, replace(msg, wamid="w3", texto="tres"))
+
+    assert ultimas_mensagens(conexao, TELEFONE, 2) == [
+        Registro("agente", "text", "dois"),
+        Registro("lead", "text", "tres"),
+    ]
+
+
+def test_passar_para_corretora(conexao, exemplo):
+    salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
+
+    passar_para_corretora(conexao, TELEFONE)
+
+    assert estado_da_conversa(conexao, TELEFONE) == "corretora"
+
+
+def test_envio_do_agente_nao_muda_o_estado_e_nao_duplica(conexao, exemplo):
+    salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
+
+    registrar_envio(conexao, TELEFONE, "wamid.agente", "Oie!")
+    registrar_envio(conexao, TELEFONE, "wamid.agente", "Oie!")
+
+    assert contar(conexao, "mensagens") == 2
+    assert estado_da_conversa(conexao, TELEFONE) == "agente"
+
+
+def test_agente_enviou_desde(conexao, exemplo):
+    salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
+    registrar_envio(conexao, TELEFONE, "wamid.agente", "Boas-vindas")
+    agora = datetime.now(timezone.utc)
+
+    assert agente_enviou_desde(conexao, TELEFONE, "Boas-vindas", agora - timedelta(hours=1)) is True
+    assert agente_enviou_desde(conexao, TELEFONE, "Boas-vindas", agora + timedelta(minutes=1)) is False
+    assert agente_enviou_desde(conexao, TELEFONE, "Outro texto", agora - timedelta(hours=1)) is False

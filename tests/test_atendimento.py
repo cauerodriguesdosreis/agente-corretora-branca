@@ -1,0 +1,320 @@
+"""Fluxo do atendimento em background, com banco, IA, envio e relógio falsos."""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+import pytest
+
+from app import atendimento, repositorio
+from app.atendimento import BOAS_VINDAS, inicio_fora_do_horario, processar, separar_novas
+from app.eventos import Mensagem
+from app.guardrails import SAO_PAULO
+from app.repositorio import Registro, Situacao
+
+LEAD = "+5511999998888"
+NUMERO_MASCARADO = "+55119****8888"
+DE_DIA = datetime(2026, 12, 14, 10, 0, tzinfo=SAO_PAULO)
+DE_NOITE = datetime(2026, 12, 14, 22, 30, tzinfo=SAO_PAULO)
+
+# Testes async pelo plugin do anyio (já vem com o FastAPI), sem dependência nova.
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@dataclass
+class Linha:
+    telefone: str
+    wamid: str
+    autor: str
+    tipo: str
+    texto: str | None
+    em: datetime
+
+
+class BancoFalso:
+    """Faz o papel das funções do repositório chamadas por repositorio.executar.
+
+    O SQL de verdade dessas funções é testado em tests/test_repositorio.py.
+    """
+
+    def __init__(self):
+        self.linhas: list[Linha] = []
+        self.estados: dict[str, str] = {}
+        self.relogio = DE_DIA
+
+    def executar(self, funcao, *args):
+        return getattr(self, funcao.__name__)(*args)
+
+    # Gravação que o webhook faz antes de agendar o atendimento.
+    def gravar_do_lead(self, texto, telefone=LEAD, tipo="text") -> Mensagem:
+        wamid = f"wamid.lead{len(self.linhas)}"
+        self.linhas.append(Linha(telefone, wamid, "lead", tipo, texto, self.relogio))
+        self.estados.setdefault(telefone, "agente")
+        return Mensagem(wamid, telefone, "lead", tipo, texto, None, None, None)
+
+    def situacao(self, telefone):
+        do_lead = [l.wamid for l in self.linhas if l.telefone == telefone and l.autor == "lead"]
+        return Situacao(self.estados.get(telefone), do_lead[-1] if do_lead else None)
+
+    def ultimas_mensagens(self, telefone, limite):
+        da_conversa = [l for l in self.linhas if l.telefone == telefone][-limite:]
+        return [Registro(l.autor, l.tipo, l.texto) for l in da_conversa]
+
+    def passar_para_corretora(self, telefone):
+        self.estados[telefone] = "corretora"
+
+    def registrar_envio(self, telefone, wamid, texto):
+        self.linhas.append(Linha(telefone, wamid, "agente", "text", texto, self.relogio))
+
+    def agente_enviou_desde(self, telefone, texto, desde):
+        return any(
+            l.telefone == telefone and l.autor == "agente" and l.texto == texto and l.em >= desde
+            for l in self.linhas
+        )
+
+    def do_agente(self):
+        return [(l.wamid, l.texto) for l in self.linhas if l.autor == "agente"]
+
+
+class IAFalsa:
+    def __init__(self, resposta="Oie! Aqui é o Cauê 😊\n\nVocê já fez análise de crédito?", ao_responder=None):
+        self.resposta = resposta
+        self.ao_responder = ao_responder
+        self.chamadas = []
+
+    def completar(self, mensagens):
+        self.chamadas.append(mensagens)
+        if self.ao_responder:
+            self.ao_responder()
+        return self.resposta
+
+
+class EnvioFalso:
+    def __init__(self, falhar=False):
+        self.enviados = []
+        self.falhar = falhar
+
+    async def __call__(self, para, texto):
+        if self.falhar:
+            raise RuntimeError(f"falhou ao enviar {texto}")
+        self.enviados.append((para, texto))
+        return f"wamid.agente{len(self.enviados)}"
+
+
+@pytest.fixture
+def banco(monkeypatch):
+    falso = BancoFalso()
+    monkeypatch.setattr(repositorio, "executar", falso.executar)
+    return falso
+
+
+@pytest.fixture
+def ia():
+    return IAFalsa()
+
+
+@pytest.fixture
+def envio():
+    return EnvioFalso()
+
+
+@pytest.fixture
+def atender(ia, envio):
+    """Roda processar sem esperar os 6 s, com a IA, o envio e o relógio falsos."""
+
+    async def rodar(mensagem, agora=DE_DIA):
+        await processar(mensagem, espera=0, llm=ia, enviar=envio, agora=lambda: agora)
+
+    return rodar
+
+
+# --- caminho feliz -------------------------------------------------------------
+
+
+async def test_cada_balao_vira_uma_mensagem_gravada_com_o_wamid(banco, ia, envio, atender):
+    await atender(banco.gravar_do_lead("Oi, vi o anúncio"))
+
+    assert envio.enviados == [
+        (LEAD, "Oie! Aqui é o Cauê 😊"),
+        (LEAD, "Você já fez análise de crédito?"),
+    ]
+    assert banco.do_agente() == [
+        ("wamid.agente1", "Oie! Aqui é o Cauê 😊"),
+        ("wamid.agente2", "Você já fez análise de crédito?"),
+    ]
+
+
+async def test_o_que_ja_foi_respondido_vai_como_historico(banco, ia, atender):
+    await atender(banco.gravar_do_lead("Oi"))
+    await atender(banco.gravar_do_lead("Primeiro contato"))
+
+    chat = ia.chamadas[1]
+    assert [m["role"] for m in chat] == ["system", "user", "assistant", "assistant", "user"]
+    assert chat[-1] == {"role": "user", "content": "Primeiro contato"}
+
+
+async def test_espera_o_tempo_configurado(banco, ia, envio, monkeypatch):
+    esperas = []
+
+    async def dormir(segundos):
+        esperas.append(segundos)
+
+    monkeypatch.setattr(atendimento.asyncio, "sleep", dormir)
+    await processar(banco.gravar_do_lead("Oi"), llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert esperas == [6]
+
+
+# --- debounce ------------------------------------------------------------------
+
+
+async def test_mensagem_mais_nova_responde_e_a_anterior_desiste(banco, ia, envio, atender):
+    primeira = banco.gravar_do_lead("Oi")
+    segunda = banco.gravar_do_lead("Quanto custa o apartamento?")
+
+    await atender(primeira)
+    assert ia.chamadas == []
+    assert envio.enviados == []
+
+    await atender(segunda)
+    (chat,) = ia.chamadas
+    assert chat[1:] == [
+        {"role": "user", "content": "Oi"},
+        {"role": "user", "content": "Quanto custa o apartamento?"},
+    ]
+    assert len(envio.enviados) == 2
+
+
+async def test_mensagem_que_chega_durante_a_ia_cancela_o_envio(banco, envio, atender, monkeypatch):
+    ia = IAFalsa(ao_responder=lambda: banco.gravar_do_lead("Moro em Interlagos"))
+
+    await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert len(ia.chamadas) == 1
+    assert envio.enviados == []
+
+
+# --- estado da conversa ----------------------------------------------------------
+
+
+async def test_conversa_com_a_corretora_nao_responde(banco, ia, envio, atender):
+    mensagem = banco.gravar_do_lead("Oi")
+    banco.estados[LEAD] = "corretora"
+
+    await atender(mensagem)
+
+    assert ia.chamadas == []
+    assert envio.enviados == []
+
+
+# --- fora do horário ---------------------------------------------------------------
+
+
+async def test_fora_do_horario_so_boas_vindas_uma_vez_por_noite(banco, ia, envio, atender):
+    banco.relogio = DE_NOITE
+    await atender(banco.gravar_do_lead("Boa noite, ainda tem apartamento?"), agora=DE_NOITE)
+    assert envio.enviados == [(LEAD, BOAS_VINDAS)]
+    assert banco.do_agente() == [("wamid.agente1", BOAS_VINDAS)]
+
+    # Mesma noite, já de madrugada: não manda de novo.
+    madrugada = DE_NOITE + timedelta(hours=6)
+    banco.relogio = madrugada
+    await atender(banco.gravar_do_lead("Oi?"), agora=madrugada)
+    assert envio.enviados == [(LEAD, BOAS_VINDAS)]
+    assert ia.chamadas == []
+
+    # Na noite seguinte, manda outra vez.
+    noite_seguinte = DE_NOITE + timedelta(days=1)
+    banco.relogio = noite_seguinte
+    await atender(banco.gravar_do_lead("Oi de novo"), agora=noite_seguinte)
+    assert envio.enviados == [(LEAD, BOAS_VINDAS)] * 2
+    assert ia.chamadas == []
+
+
+async def test_fora_do_horario_com_a_corretora_nao_manda_boas_vindas(banco, envio, atender):
+    mensagem = banco.gravar_do_lead("Oi")
+    banco.estados[LEAD] = "corretora"
+
+    await atender(mensagem, agora=DE_NOITE)
+
+    assert envio.enviados == []
+
+
+@pytest.mark.parametrize(
+    "momento, inicio",
+    [
+        (datetime(2026, 12, 14, 22, 30), datetime(2026, 12, 14, 21, 0)),
+        (datetime(2026, 12, 15, 5, 59), datetime(2026, 12, 14, 21, 0)),
+        (datetime(2026, 12, 14, 21, 0), datetime(2026, 12, 14, 21, 0)),
+    ],
+)
+def test_inicio_fora_do_horario(momento, inicio):
+    assert inicio_fora_do_horario(momento.replace(tzinfo=SAO_PAULO)) == inicio.replace(tzinfo=SAO_PAULO)
+
+
+# --- passagem para a corretora ---------------------------------------------------
+
+
+async def test_handoff_nao_chama_a_ia_nem_envia(banco, ia, envio, atender, capsys):
+    await atender(banco.gravar_do_lead("Tenho nome sujo, consigo financiar?"))
+
+    assert ia.chamadas == []
+    assert envio.enviados == []
+    assert banco.estados[LEAD] == "corretora"
+    log = capsys.readouterr().out
+    assert f"Passagem para a corretora: name_restriction {NUMERO_MASCARADO}" in log
+    assert "sujo" not in log
+    assert LEAD not in log
+
+
+async def test_imagem_do_lead_passa_para_a_corretora(banco, ia, envio, atender):
+    await atender(banco.gravar_do_lead(None, tipo="image"))
+
+    assert ia.chamadas == []
+    assert banco.estados[LEAD] == "corretora"
+
+
+async def test_rascunho_bloqueado_nao_e_enviado(banco, envio, atender, capsys):
+    ia = IAFalsa("Fica em R$ 230.000, e a parcela em 800 por mês 😊")
+
+    await processar(banco.gravar_do_lead("Quanto custa?"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert envio.enviados == []
+    assert banco.do_agente() == []
+    assert banco.estados[LEAD] == "corretora"
+    log = capsys.readouterr().out
+    assert f"Passagem para a corretora: rascunho_bloqueado regra=currency_amount {NUMERO_MASCARADO}" in log
+    assert "230" not in log
+
+
+# --- falhas ----------------------------------------------------------------------
+
+
+async def test_falha_no_envio_vai_para_o_log_sem_texto(banco, ia, atender, capsys):
+    envio = EnvioFalso(falhar=True)
+
+    await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    log = capsys.readouterr().out
+    assert f"Falha no atendimento: RuntimeError {NUMERO_MASCARADO}" in log
+    assert "Oie" not in log
+    assert banco.do_agente() == []
+
+
+# --- separar_novas -----------------------------------------------------------------
+
+
+def test_separar_novas_pega_as_do_lead_depois_da_ultima_resposta():
+    registros = [
+        Registro("lead", "text", "Oi"),
+        Registro("agente", "text", "Oie!"),
+        Registro("lead", "text", "Primeiro contato"),
+        Registro("lead", "audio", None),
+    ]
+    historico, novas = separar_novas(registros)
+    assert historico == registros[:2]
+    assert novas == registros[2:]

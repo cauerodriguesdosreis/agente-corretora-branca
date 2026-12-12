@@ -1,0 +1,53 @@
+"""Envio pela YCloud com o transporte HTTP trocado por um falso: sem rede."""
+
+import json
+
+import httpx
+import pytest
+
+from app.ycloud import URL_ENVIO, enviar_texto, ler_configuracao
+
+LEAD = "+5511999998888"
+EMPRESA = "+5511900001111"
+
+
+@pytest.fixture(autouse=True)
+def variaveis(monkeypatch):
+    monkeypatch.setenv("YCLOUD_API_KEY", "chave-teste")
+    monkeypatch.setenv("WHATSAPP_NUMERO_EMPRESA", EMPRESA)
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.mark.anyio
+async def test_envia_texto_e_devolve_o_wamid():
+    pedidos = []
+
+    def responder(pedido):
+        pedidos.append(pedido)
+        return httpx.Response(200, json={"id": "ycloud-id", "wamid": "wamid.enviada", "status": "accepted"})
+
+    wamid = await enviar_texto(LEAD, "Oie!", transport=httpx.MockTransport(responder))
+
+    assert wamid == "wamid.enviada"
+    (pedido,) = pedidos
+    assert str(pedido.url) == URL_ENVIO == "https://api.ycloud.com/v2/whatsapp/messages/sendDirectly"
+    assert pedido.headers["X-API-Key"] == "chave-teste"
+    assert json.loads(pedido.content) == {"from": EMPRESA, "to": LEAD, "type": "text", "text": {"body": "Oie!"}}
+
+
+@pytest.mark.anyio
+async def test_erro_da_ycloud_vira_excecao():
+    transporte = httpx.MockTransport(lambda pedido: httpx.Response(429, json={"error": {"code": "TOO_MANY_REQUESTS"}}))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await enviar_texto(LEAD, "Oie!", transport=transporte)
+
+
+@pytest.mark.parametrize("numero", ["", "11900001111", "+55 11 90000-1111"])
+def test_numero_da_empresa_fora_do_e164_derruba_a_subida(numero):
+    with pytest.raises(RuntimeError, match="WHATSAPP_NUMERO_EMPRESA"):
+        ler_configuracao({"YCLOUD_API_KEY": "chave", "WHATSAPP_NUMERO_EMPRESA": numero})

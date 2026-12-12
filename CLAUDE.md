@@ -36,7 +36,13 @@ Fluxo de um evento em `POST /webhook/ycloud` (`app/webhook.py`):
 4. `app/repositorio.py` grava lead, mensagem e conversa numa transação. `SO_COM_CONVERSA` confere a existência da conversa na mesma transação. O wamid é único: reenvio da YCloud volta `REPETIDA` e não mexe em nada. Eco muda a conversa para o estado `corretora` (o agente se cala até ser reativado).
 5. `app/guardrails.py` tem as regras determinísticas: `check_inbound` (passagem para a corretora: nome sujo, autônomo, documentos), `check_outbound` (travas do documento 04) e `within_service_hours` (6h às 21h, São Paulo).
 
-`evals/scenarios.yaml` define conversas no contrato do agente; `tests/test_evals.py` confere que os cenários batem com os guardrails e, quando há agente, roda o agente contra eles.
+6. Mensagem do lead gravada agora (`SALVA`, não `REPETIDA`) num número que o modo deixa responder (`pode_responder`: `teste` e `observacao` só aos liberados, `producao` a todos) agenda `atendimento.processar` em `BackgroundTasks`; o 200 sai antes.
+7. `app/atendimento.py`: espera 6 s; desiste se chegou mensagem mais nova do lead (a mais nova responde) ou se a conversa não está em `agente`; fora do horário manda só a boas-vindas fixa, uma vez por noite; senão chama `agent.respond` e confere tudo de novo antes de enviar.
+8. `app/agent.py`: `check_inbound` → IA (`app/llm.py`, Foundry pelo SDK da OpenAI, prompt de `app/prompts/sistema.md`, últimas 20 mensagens) → `check_outbound`. Handoff (inclusive `rascunho_bloqueado`) muda a conversa para `corretora` e não envia nada. Cada balão (separado por linha em branco, até 3) sai por `app/ycloud.py` (`sendDirectly`) e é gravado com autor `agente` e o wamid devolvido.
+
+Nos testes, banco, IA, envio e relógio são trocados: `repositorio.executar` por um falso que despacha pelo nome da função, `llm`/`enviar`/`agora`/`espera` por parâmetro, e `atendimento.processar` por um registro nos testes da rota.
+
+`evals/scenarios.yaml` define conversas no contrato do agente; `tests/test_evals.py` confere que os cenários batem com os guardrails e, com `FOUNDRY_API_KEY` no ambiente, roda o agente de verdade contra eles (no CI ficam pulados).
 
 Variáveis validadas na subida (`app/main.py`, `lifespan`): valor ausente ou inválido derruba o servidor de propósito, para o Render manter a versão anterior no ar.
 

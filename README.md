@@ -120,7 +120,15 @@ docker compose up -d
 DATABASE_URL_TEST=postgresql://postgres:postgres@localhost:5433/agente_teste pytest -v
 ```
 
-The server needs `YCLOUD_WEBHOOK_SECRET` and `DATABASE_URL`. `AGENTE_MODO` (`teste` by default, or `producao`) and `NUMEROS_LIBERADOS` (comma-separated E.164 numbers, such as `+5511999998888`) control the eligibility lock; an invalid value stops the server from starting. Create the tables with `python scripts/criar_tabelas.py`.
+The server needs `YCLOUD_WEBHOOK_SECRET`, `DATABASE_URL`, `FOUNDRY_ENDPOINT`, `FOUNDRY_API_KEY`, `FOUNDRY_DEPLOYMENT`, `YCLOUD_API_KEY` and `WHATSAPP_NUMERO_EMPRESA` (the main number, E.164). `AGENTE_MODO` and `NUMEROS_LIBERADOS` (comma-separated E.164 numbers, such as `+5511999998888`) control who is saved and who gets a reply:
+
+| `AGENTE_MODO` | Saved | Gets a reply |
+| --- | --- | --- |
+| `teste` (default) | listed numbers | listed numbers |
+| `observacao` | listed numbers, ad leads, existing conversations | listed numbers |
+| `producao` | listed numbers, ad leads, existing conversations | everyone saved |
+
+A missing or invalid value stops the server from starting. The agent evals in `tests/test_evals.py` call the real model and run only when `FOUNDRY_API_KEY` is set. Create the tables with `python scripts/criar_tabelas.py`.
 
 ## Roadmap
 
@@ -131,7 +139,7 @@ The server needs `YCLOUD_WEBHOOK_SECRET` and `DATABASE_URL`. `AGENTE_MODO` (`tes
 - [x] YCloud webhook with HMAC signature verification
 - [x] Message intake: lead messages and the broker's app messages saved in PostgreSQL; the broker's reply pauses the agent
 - [x] Eligibility lock for the broker's main number (test and production modes)
-- [ ] Message handling: inbound guardrail, LLM, outbound guardrail, reply
+- [x] Message handling: inbound guardrail, LLM, outbound guardrail, reply (bridge messages still to come)
 - [ ] LLM with tool calling for regions, documents and visit scheduling
 - [ ] Pilot on the broker's main number with Coexistence (December 2026)
 - [ ] Monthly metrics report for the broker

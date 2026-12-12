@@ -229,8 +229,8 @@ def test_ultimas_mensagens_em_ordem_e_com_limite(conexao, exemplo):
     salvar_mensagem(conexao, replace(msg, wamid="w3", texto="tres"))
 
     assert ultimas_mensagens(conexao, TELEFONE, 2) == [
-        Registro("agente", "text", "dois"),
-        Registro("lead", "text", "tres"),
+        Registro("agente", "text", "dois", "w2"),
+        Registro("lead", "text", "tres", "w3"),
     ]
 
 

@@ -59,7 +59,7 @@ async def processar(
             return
 
         registros = await _banco(repositorio.ultimas_mensagens, telefone, _LIMITE_LEITURA)
-        historico, novas = separar_novas(registros)
+        historico, novas = separar_novas(registros, mensagem.wamid)
         if not novas:
             return
 
@@ -99,12 +99,29 @@ async def processar(
         print(f"Falha no atendimento: {_resumo_do_erro(erro)} {numero}")
 
 
-def separar_novas(registros: Sequence[Registro]) -> tuple[list[Registro], list[Registro]]:
-    """Separa as mensagens do lead ainda sem resposta (as do fim) do histórico.
+def separar_novas(
+    registros: Sequence[Registro], wamid: str
+) -> tuple[list[Registro], list[Registro]]:
+    """Separa as mensagens do lead ainda sem resposta do histórico.
 
-    Novas são as mensagens do lead depois da última do agente ou da
-    corretora. O histórico leva só as LIMITE_HISTORICO anteriores.
+    Caso comum: a mensagem que disparou o processamento (wamid) é a última
+    gravada, e as novas são as do lead depois da última do agente ou da
+    corretora.
+
+    Corrida: o lead escreveu enquanto o processamento anterior enviava os
+    balões, e eles foram gravados depois da mensagem dele. Aí as linhas
+    depois do wamid são só do agente (quem chama já conferiu que ela é a
+    última do lead e que a conversa está com o agente), e respondiam às
+    mensagens anteriores. A nova é só ela; sem este caso, ela ficaria sem
+    resposta.
+
+    O histórico leva só as LIMITE_HISTORICO mensagens que sobram.
     """
+    posicao = next((i for i in range(len(registros) - 1, -1, -1) if registros[i].wamid == wamid), None)
+    if posicao is not None and posicao < len(registros) - 1:
+        resto = list(registros[:posicao]) + list(registros[posicao + 1 :])
+        return resto[-LIMITE_HISTORICO:], [registros[posicao]]
+
     corte = len(registros)
     while corte > 0 and registros[corte - 1].autor == "lead":
         corte -= 1

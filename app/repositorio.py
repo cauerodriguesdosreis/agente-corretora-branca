@@ -173,6 +173,7 @@ class Registro:
     autor: str
     tipo: str
     texto: str | None
+    wamid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -207,8 +208,8 @@ def ultimas_mensagens(conexao: psycopg.Connection, telefone: str, limite: int) -
     """As últimas `limite` mensagens da conversa, da mais antiga para a mais nova."""
     linhas = conexao.execute(
         """
-        SELECT autor, tipo, texto FROM (
-            SELECT id, autor, tipo, texto FROM mensagens
+        SELECT autor, tipo, texto, wamid FROM (
+            SELECT id, autor, tipo, texto, wamid FROM mensagens
             WHERE telefone = %s ORDER BY id DESC LIMIT %s
         ) AS recentes
         ORDER BY id

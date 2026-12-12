@@ -62,7 +62,7 @@ class BancoFalso:
 
     def ultimas_mensagens(self, telefone, limite):
         da_conversa = [l for l in self.linhas if l.telefone == telefone][-limite:]
-        return [Registro(l.autor, l.tipo, l.texto) for l in da_conversa]
+        return [Registro(l.autor, l.tipo, l.texto, l.wamid) for l in da_conversa]
 
     def passar_para_corretora(self, telefone):
         self.estados[telefone] = "corretora"
@@ -310,11 +310,30 @@ async def test_falha_no_envio_vai_para_o_log_sem_texto(banco, ia, atender, capsy
 
 def test_separar_novas_pega_as_do_lead_depois_da_ultima_resposta():
     registros = [
-        Registro("lead", "text", "Oi"),
-        Registro("agente", "text", "Oie!"),
-        Registro("lead", "text", "Primeiro contato"),
-        Registro("lead", "audio", None),
+        Registro("lead", "text", "Oi", "w1"),
+        Registro("agente", "text", "Oie!", "w2"),
+        Registro("lead", "text", "Primeiro contato", "w3"),
+        Registro("lead", "audio", None, "w4"),
     ]
-    historico, novas = separar_novas(registros)
+    historico, novas = separar_novas(registros, "w4")
     assert historico == registros[:2]
     assert novas == registros[2:]
+
+
+async def test_mensagem_gravada_durante_o_envio_ainda_e_respondida(banco, envio, atender):
+    # O lead escreve enquanto os balões da resposta anterior são enviados:
+    # a mensagem dele fica gravada antes dos balões.
+    segunda = {}
+
+    async def enviar_e_lead_escreve(para, texto):
+        if not segunda:
+            segunda["mensagem"] = banco.gravar_do_lead("Quanto custa?")
+        return await envio(para, texto)
+
+    ia = IAFalsa()
+    await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=enviar_e_lead_escreve, agora=lambda: DE_DIA)
+    assert len(envio.enviados) == 2
+
+    await atender(segunda["mensagem"])
+
+    assert len(envio.enviados) == 4

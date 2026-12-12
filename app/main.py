@@ -4,6 +4,7 @@ from app.webhook import router as webhook_router, segredo_do_webhook
 from app.saude import router as saude_router
 from app.repositorio import url_do_banco
 from app.elegibilidade import ler_configuracao
+from app.prompts import prompt_do_sistema
 
 
 @asynccontextmanager
@@ -16,6 +17,8 @@ async def lifespan(app: FastAPI):
     # trava do número principal não pode rodar com uma configuração que não
     # é a que a corretora pediu.
     ler_configuracao()
+    # Prompt lido uma vez aqui: arquivo ausente ou vazio derruba a subida.
+    prompt_do_sistema()
     yield
 
 app = FastAPI(title="Agente Branca Corretora", lifespan=lifespan)

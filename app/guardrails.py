@@ -57,8 +57,27 @@ _NUMBER_WORDS = (
 # Número em algarismos que não é horário ("10%" e "800" contam; "10h" e "10:30" não).
 _NUMBER = r"\d+(?![\d.,]*\s*(h\b|h\d|:|horas?\b))"
 
-# Ignora o trecho logo depois de "se" ou "quanto" ("a análise mostra quanto você consegue financiar").
-_NOT_AFTER_IF_OR_HOW_MUCH = r"(?<!\bse )(?<!\bse voce )(?<!\bquanto )(?<!\bquanto voce )"
+# Ignora o trecho logo depois de "se" ou "quanto", com ou sem sujeito no meio
+# ("a análise mostra quanto você consegue financiar", "pra saber se o crédito
+# vai ser aprovado"): aí é pergunta, não promessa.
+# Lista fechada de sujeitos porque o lookbehind do módulo re precisa ter
+# tamanho fixo: cada sujeito vira um lookbehind próprio. Um "se" longe do verbo
+# ("se você quiser, o crédito vai ser aprovado") continua bloqueando, que é o
+# lado seguro do erro.
+_SUBJECTS = (
+    "",
+    "voce ",
+    "o credito ",
+    "seu credito ",
+    "o seu credito ",
+    "o financiamento ",
+    "seu financiamento ",
+    "o seu financiamento ",
+    "a caixa ",
+)
+_NOT_AFTER_IF_OR_HOW_MUCH = "".join(
+    rf"(?<!\b{word} {subject})" for word in ("se", "quanto") for subject in _SUBJECTS
+)
 
 # Each pattern is matched against normalized text (lowercase, no accents).
 # Only the hard locks block; the first rule that matches names the block.
@@ -82,10 +101,12 @@ PRICE_OR_CREDIT_PATTERNS: dict[str, str] = {
         rf"|{_NUMBER}\s*(reais\s*)?(por|ao|/)\s*mes\b"
         rf"|\bem (ate )?(\d+|{_NUMBER_WORDS})\s*(x|vezes)\b"
     ),
-    # Trava 2: promessa de aprovação ("vai ser aprovado", "crédito aprovado", "a Caixa vai aprovar", "garantido").
+    # Trava 2: promessa de aprovação ("vai ser aprovado", "crédito aprovado", "a Caixa vai aprovar", "garantido"),
+    # mas não "se o crédito vai ser aprovado" (pergunta que a análise responde).
     "approval_promise": (
-        r"\b(vai|vao|sera|serao|seria) (ser |sair |ficar )?aprovad[oa]s?\b|\b(vai|vao) aprovar\b"
-        r"|\bcredito (ja )?(esta |ta |sai )?aprovado\b"
+        rf"{_NOT_AFTER_IF_OR_HOW_MUCH}\b(vai|vao|sera|serao|seria) (ser |sair |ficar )?aprovad[oa]s?\b"
+        rf"|{_NOT_AFTER_IF_OR_HOW_MUCH}\b(vai|vao) aprovar\b"
+        r"|(?<!\bse o )(?<!\bse seu )(?<!\bse o seu )\bcredito (ja )?(esta |ta |sai )?aprovado\b"
         r"|\b(aprovacao|credito) garantid[oa]\b|\bgarant\w* (a |sua |o |seu |o seu )?(aprovacao|credito)\b"
     ),
     # Trava 2: promessa de financiar ou de benefício ("consegue financiar", "tem direito a", "ganha subsídio").

@@ -49,14 +49,28 @@ def test_chat_tem_prompt_historico_e_mensagens_novas():
     ]
 
 
-def test_historico_leva_so_as_ultimas_20_mensagens():
+def test_historico_leva_so_as_ultimas_10_mensagens_por_padrao(monkeypatch):
+    monkeypatch.delenv("LLM_MAX_HISTORY_MESSAGES", raising=False)
     ia = IAFalsa()
     historico = [Registro("lead", f"mensagem {i}") for i in range(30)]
 
     respond(["Oi"], history=historico, llm=ia)
 
-    enviados = [m["content"] for m in ia.chamadas[0][1:-1]]
-    assert enviados == [f"mensagem {i}" for i in range(10, 30)]
+    (chat,) = ia.chamadas
+    # Prompt de sistema sempre primeiro, mensagem nova sempre por último.
+    assert chat[0] == {"role": "system", "content": prompt_do_sistema()}
+    assert chat[-1] == {"role": "user", "content": "Oi"}
+    assert [m["content"] for m in chat[1:-1]] == [f"mensagem {i}" for i in range(20, 30)]
+
+
+def test_limite_do_historico_vem_de_llm_max_history_messages(monkeypatch):
+    monkeypatch.setenv("LLM_MAX_HISTORY_MESSAGES", "3")
+    ia = IAFalsa()
+    historico = [Registro("lead", f"mensagem {i}") for i in range(30)]
+
+    respond(["Oi"], history=historico, llm=ia)
+
+    assert [m["content"] for m in ia.chamadas[0][1:-1]] == ["mensagem 27", "mensagem 28", "mensagem 29"]
 
 
 @pytest.mark.parametrize(

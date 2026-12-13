@@ -14,11 +14,11 @@ from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 
 from app import repositorio, ycloud
-from app.agent import LIMITE_HISTORICO, TIPOS_ANEXO, descrever, respond
+from app.agent import TIPOS_ANEXO, descrever, respond
 from app.elegibilidade import mascarar
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, SERVICE_END, within_service_hours
-from app.llm import ClienteLLM
+from app.llm import ClienteLLM, LimiteDoProvedor, ler_limite_historico
 from app.repositorio import Registro
 
 # O lead costuma mandar várias mensagens seguidas ("Oi" / "vi o anúncio" /
@@ -30,9 +30,6 @@ BOAS_VINDAS = (
     "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 Recebi sua mensagem! "
     "Nosso atendimento é das 6h às 21h. Amanhã cedinho a gente continua, tá bom?"
 )
-
-# Lê além do histórico para caber também as mensagens novas do lead.
-_LIMITE_LEITURA = LIMITE_HISTORICO * 2
 
 Enviar = Callable[[str, str], Awaitable[str]]
 
@@ -58,20 +55,34 @@ async def processar(
             await _boas_vindas(telefone, momento, enviar, numero)
             return
 
-        registros = await _banco(repositorio.ultimas_mensagens, telefone, _LIMITE_LEITURA)
-        historico, novas = separar_novas(registros, mensagem.wamid)
+        limite = ler_limite_historico()
+        # Lê além do histórico para caber também as mensagens novas do lead.
+        registros = await _banco(repositorio.ultimas_mensagens, telefone, limite * 2)
+        historico, novas = separar_novas(registros, mensagem.wamid, limite)
         if not novas:
             return
 
         # respond é síncrono (SDK da OpenAI); to_thread não trava o loop
         # enquanto a IA pensa.
-        turno = await asyncio.to_thread(
-            respond,
-            [descrever(r.tipo, r.texto) for r in novas],
-            historico,
-            llm,
-            any(r.tipo in TIPOS_ANEXO for r in novas),
-        )
+        try:
+            turno = await asyncio.to_thread(
+                respond,
+                [descrever(r.tipo, r.texto) for r in novas],
+                historico,
+                llm,
+                any(r.tipo in TIPOS_ANEXO for r in novas),
+                limite,
+            )
+        except LimiteDoProvedor as erro:
+            # Limite do plano do provedor: o lead fica sem resposta (nada de
+            # texto inventado) e a conversa continua com o agente, para a
+            # próxima mensagem tentar de novo.
+            print(
+                f"Atendimento: IA recusou por limite do provedor motivo={erro.motivo} "
+                f"status={erro.status} mensagens_enviadas={erro.mensagens} "
+                f"historico={len(historico)} novas={len(novas)} {numero}"
+            )
+            return
 
         if turno.handoff is not None:
             # As mensagens-ponte (ADR 0005) ainda não existem: por enquanto
@@ -100,7 +111,7 @@ async def processar(
 
 
 def separar_novas(
-    registros: Sequence[Registro], wamid: str
+    registros: Sequence[Registro], wamid: str, limite: int | None = None
 ) -> tuple[list[Registro], list[Registro]]:
     """Separa as mensagens do lead ainda sem resposta do histórico.
 
@@ -115,17 +126,19 @@ def separar_novas(
     mensagens anteriores. A nova é só ela; sem este caso, ela ficaria sem
     resposta.
 
-    O histórico leva só as LIMITE_HISTORICO mensagens que sobram.
+    O histórico leva só as `limite` mensagens que sobram (padrão:
+    LLM_MAX_HISTORY_MESSAGES).
     """
+    limite = limite or ler_limite_historico()
     posicao = next((i for i in range(len(registros) - 1, -1, -1) if registros[i].wamid == wamid), None)
     if posicao is not None and posicao < len(registros) - 1:
         resto = list(registros[:posicao]) + list(registros[posicao + 1 :])
-        return resto[-LIMITE_HISTORICO:], [registros[posicao]]
+        return resto[-limite:], [registros[posicao]]
 
     corte = len(registros)
     while corte > 0 and registros[corte - 1].autor == "lead":
         corte -= 1
-    return list(registros[:corte])[-LIMITE_HISTORICO:], list(registros[corte:])
+    return list(registros[:corte])[-limite:], list(registros[corte:])
 
 
 def inicio_fora_do_horario(momento: datetime) -> datetime:

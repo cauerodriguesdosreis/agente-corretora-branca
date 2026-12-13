@@ -19,7 +19,6 @@ from app import llm as llm_modulo
 from app.guardrails import HandoffReason, check_inbound, check_outbound
 from app.prompts import prompt_do_sistema
 
-LIMITE_HISTORICO = 20
 MAX_BALOES = 3
 PREFIXO_CORRETORA = "(mensagem da corretora) "
 # Mídias que podem ser documento (foto do RG, PDF do holerite): check_inbound
@@ -62,11 +61,12 @@ def respond(
     history: Sequence[MensagemDaConversa] | None = None,
     llm: llm_modulo.ClienteLLM | None = None,
     has_attachment: bool = False,
+    limite_historico: int | None = None,
 ) -> Turno:
     """Responde às mensagens novas do lead (as que ainda não tiveram resposta).
 
     history são as mensagens anteriores da conversa, em ordem; só as últimas
-    LIMITE_HISTORICO vão para a IA. has_attachment indica imagem ou documento
+    limite_historico (padrão: LLM_MAX_HISTORY_MESSAGES) vão para a IA. has_attachment indica imagem ou documento
     entre as mensagens novas.
     """
     if has_attachment:
@@ -77,7 +77,8 @@ def respond(
             return Turno(text="", handoff=motivo)
 
     cliente = llm or llm_modulo.cliente_padrao()
-    rascunho = cliente.completar(_montar_chat(messages, history or ())).strip()
+    limite = limite_historico or llm_modulo.ler_limite_historico()
+    rascunho = cliente.completar(_montar_chat(messages, history or (), limite)).strip()
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
@@ -101,10 +102,12 @@ def separar_baloes(texto: str) -> list[str]:
 
 
 def _montar_chat(
-    messages: Sequence[str], history: Sequence[MensagemDaConversa]
+    messages: Sequence[str], history: Sequence[MensagemDaConversa], limite: int
 ) -> list[dict[str, str]]:
+    # O prompt de sistema vai sempre; o corte é só no histórico, que é o que
+    # cresce e estoura o limite de entrada do provedor.
     chat = [{"role": "system", "content": prompt_do_sistema()}]
-    for anterior in list(history)[-LIMITE_HISTORICO:]:
+    for anterior in list(history)[-limite:]:
         chat.append(_para_chat(anterior))
     chat.extend({"role": "user", "content": texto} for texto in messages)
     return chat

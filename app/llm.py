@@ -1,15 +1,18 @@
-"""Cliente da IA: modelo publicado no Microsoft Foundry, chamado pelo SDK oficial da OpenAI.
+"""Cliente da IA: qualquer provedor com a API de Chat Completions da OpenAI, pelo SDK oficial.
 
-O Foundry expõe a API v1 compatível com a OpenAI em <endpoint>/openai/v1/:
-o cliente é o OpenAI() comum, com a chave em api_key, sem api-version, e o
-"model" é o nome do deployment, não o do modelo no catálogo.
-https://learn.microsoft.com/en-us/azure/ai-foundry/openai/api-version-lifecycle
+O provedor muda só por variável de ambiente, sem mexer no código: o cliente
+é o OpenAI() comum, apontado para a base_url do provedor.
 
 Variáveis de ambiente (lidas por ler_configuracao):
-- FOUNDRY_ENDPOINT: https://<recurso>.openai.azure.com ou
-  https://<recurso>.services.ai.azure.com (com ou sem /openai/v1 no fim).
-- FOUNDRY_API_KEY: chave do recurso.
-- FOUNDRY_DEPLOYMENT: nome do deployment do modelo.
+- LLM_BASE_URL: URL base da API compatível com a OpenAI (https://...), a
+  parte antes de /chat/completions.
+- LLM_API_KEY: chave do provedor.
+- LLM_MODEL: nome do modelo (ou do deployment) que vai no campo "model".
+- LLM_MAX_HISTORY_MESSAGES (opcional, padrão 10): quantas mensagens
+  anteriores da conversa vão para a IA.
+- LLM_REASONING_EFFORT (opcional): vai como reasoning_effort, para modelos
+  que raciocinam antes de responder (ex.: "low" no gpt-oss do Groq). Vazio,
+  o campo nem vai: há provedor e modelo que recusam.
 
 Quem usa o cliente (app/agent.py) depende só de ClienteLLM, para os testes
 passarem um falso sem rede.
@@ -17,11 +20,12 @@ passarem um falso sem rede.
 
 import os
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Protocol
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Protocol
 
 import httpx2
+import openai
 from openai import OpenAI
 
 TEMPERATURA = 0.3
@@ -32,11 +36,36 @@ MAX_TOKENS_SAIDA = 300
 # do que mandar uma resposta minutos depois.
 TIMEOUT_SEGUNDOS = 20
 
-VARIAVEIS = ("FOUNDRY_ENDPOINT", "FOUNDRY_API_KEY", "FOUNDRY_DEPLOYMENT")
+VARIAVEIS = ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
+VARIAVEL_HISTORICO = "LLM_MAX_HISTORY_MESSAGES"
+VARIAVEL_RACIOCINIO = "LLM_REASONING_EFFORT"
+# Planos grátis limitam a entrada por requisição (8000 tokens em alguns). O
+# prompt de sistema vai sempre; o que cresce com a conversa é o histórico, e
+# 10 mensagens curtas de WhatsApp cabem com folga ao lado dele.
+HISTORICO_PADRAO = 10
+
+# Códigos que os provedores compatíveis com a OpenAI usam para "a entrada
+# passou do limite do modelo ou do plano".
+_CODIGOS_GRANDE_DEMAIS = ("context_length_exceeded", "tokens_limit_reached", "string_above_max_length")
 
 
 class RespostaIncompleta(Exception):
     """A IA parou antes de terminar: limite de tokens ou filtro de conteúdo."""
+
+
+class LimiteDoProvedor(Exception):
+    """O provedor recusou o pedido por limite do plano, não por erro nosso.
+
+    motivo: "limite_de_requisicoes" (429) ou "pedido_grande_demais" (entrada
+    acima do limite de tokens). Quem chama registra no log e não responde:
+    nada de resposta inventada para o lead.
+    """
+
+    def __init__(self, motivo: str, status: int | None, mensagens: int):
+        super().__init__(motivo)
+        self.motivo = motivo
+        self.status = status
+        self.mensagens = mensagens
 
 
 class ClienteLLM(Protocol):
@@ -46,57 +75,105 @@ class ClienteLLM(Protocol):
 
 
 @dataclass(frozen=True)
-class ConfiguracaoFoundry:
-    endpoint: str
-    api_key: str
-    deployment: str
-
-    @property
-    def base_url(self) -> str:
-        # Aceita o endpoint como o portal mostra (só o host) ou já com /openai/v1.
-        base = self.endpoint.rstrip("/")
-        if not base.endswith("/openai/v1"):
-            base += "/openai/v1"
-        return base + "/"
+class ConfiguracaoLLM:
+    base_url: str
+    # repr=False: um print ou traceback com a configuração não expõe a chave.
+    api_key: str = field(repr=False)
+    model: str
+    max_historico: int = HISTORICO_PADRAO
+    # Em modelos que raciocinam, o raciocínio conta em MAX_TOKENS_SAIDA: sem
+    # limitar o esforço, ele come o orçamento e a resposta sai cortada.
+    reasoning_effort: str | None = None
 
 
-def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> ConfiguracaoFoundry:
-    """Lê as variáveis do Foundry. Falta de qualquer uma derruba a subida."""
+def ler_limite_historico(ambiente: Mapping[str, str] | None = None) -> int:
+    """LLM_MAX_HISTORY_MESSAGES, ou 10 se ausente. Valor inválido derruba a subida."""
+    ambiente = os.environ if ambiente is None else ambiente
+    bruto = (ambiente.get(VARIAVEL_HISTORICO) or "").strip()
+    if not bruto:
+        return HISTORICO_PADRAO
+    try:
+        valor = int(bruto)
+    except ValueError:
+        valor = 0
+    if valor < 1:
+        raise RuntimeError(f"{VARIAVEL_HISTORICO} deve ser um inteiro maior que zero")
+    return valor
+
+
+def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> ConfiguracaoLLM:
+    """Lê as variáveis da IA. Falta de qualquer uma derruba a subida.
+
+    A mensagem de erro traz o nome da variável, nunca o valor.
+    """
     ambiente = os.environ if ambiente is None else ambiente
     valores = {nome: (ambiente.get(nome) or "").strip() for nome in VARIAVEIS}
     faltando = [nome for nome, valor in valores.items() if not valor]
     if faltando:
         raise RuntimeError(f"{', '.join(faltando)} não configurada(s)")
-    if not valores["FOUNDRY_ENDPOINT"].startswith("https://"):
-        raise RuntimeError("FOUNDRY_ENDPOINT deve começar com https://")
-    return ConfiguracaoFoundry(
-        endpoint=valores["FOUNDRY_ENDPOINT"],
-        api_key=valores["FOUNDRY_API_KEY"],
-        deployment=valores["FOUNDRY_DEPLOYMENT"],
+    if not valores["LLM_BASE_URL"].startswith("https://"):
+        raise RuntimeError("LLM_BASE_URL deve começar com https://")
+    return ConfiguracaoLLM(
+        base_url=valores["LLM_BASE_URL"].rstrip("/") + "/",
+        api_key=valores["LLM_API_KEY"],
+        model=valores["LLM_MODEL"],
+        max_historico=ler_limite_historico(ambiente),
+        reasoning_effort=(ambiente.get(VARIAVEL_RACIOCINIO) or "").strip() or None,
     )
 
 
-class ClienteFoundry:
-    def __init__(self, config: ConfiguracaoFoundry, http_client: httpx2.Client | None = None):
-        self._deployment = config.deployment
+class ClienteChat:
+    def __init__(self, config: ConfiguracaoLLM, http_client: httpx2.Client | None = None):
+        self._model = config.model
+        self._reasoning_effort = config.reasoning_effort
         self._cliente = OpenAI(
             base_url=config.base_url,
             api_key=config.api_key,
             timeout=TIMEOUT_SEGUNDOS,
-            # Uma nova tentativa cobre um 429 ou 5xx passageiro do Foundry sem
-            # deixar o lead esperando demais.
+            # Uma nova tentativa cobre um 429 ou 5xx passageiro sem deixar o
+            # lead esperando demais.
             max_retries=1,
             http_client=http_client,
         )
 
     def completar(self, mensagens: list[dict[str, str]]) -> str:
+        return self.chamar(mensagens).content or ""
+
+    def chamar(
+        self,
+        mensagens: Sequence[dict[str, Any]],
+        ferramentas: Sequence[dict[str, Any]] | None = None,
+        escolha_ferramenta: str | dict[str, Any] | None = None,
+    ) -> Any:
+        """Uma chamada de Chat Completions; devolve a message (texto e tool_calls).
+
+        ferramentas e escolha_ferramenta vão como tools e tool_choice, no
+        formato da OpenAI. Sem ferramentas, nenhum dos dois campos vai: há
+        provedor que recusa tools vazio.
+        """
+        extras: dict[str, Any] = {}
+        if self._reasoning_effort:
+            extras["reasoning_effort"] = self._reasoning_effort
+        if ferramentas:
+            extras["tools"] = list(ferramentas)
+            if escolha_ferramenta is not None:
+                extras["tool_choice"] = escolha_ferramenta
+
         inicio = time.perf_counter()
-        resposta = self._cliente.chat.completions.create(
-            model=self._deployment,
-            messages=mensagens,
-            temperature=TEMPERATURA,
-            max_completion_tokens=MAX_TOKENS_SAIDA,
-        )
+        try:
+            resposta = self._cliente.chat.completions.create(
+                model=self._model,
+                messages=list(mensagens),
+                temperature=TEMPERATURA,
+                max_completion_tokens=MAX_TOKENS_SAIDA,
+                **extras,
+            )
+        except openai.RateLimitError as erro:
+            raise LimiteDoProvedor("limite_de_requisicoes", erro.status_code, len(mensagens)) from None
+        except openai.APIStatusError as erro:
+            if _grande_demais(erro):
+                raise LimiteDoProvedor("pedido_grande_demais", erro.status_code, len(mensagens)) from None
+            raise
         latencia_ms = round((time.perf_counter() - inicio) * 1000)
         uso = resposta.usage
         # Só números: o texto da conversa nunca vai para os logs do Render.
@@ -106,19 +183,30 @@ class ClienteFoundry:
         )
         escolha = resposta.choices[0]
         # "length": cortada no meio de uma frase, talvez sem a pergunta que
-        # leva ao próximo passo. "content_filter": o Foundry barrou o texto.
+        # leva ao próximo passo. "content_filter": o provedor barrou o texto.
         # Nenhuma das duas vai para o lead; quem chama trata como falha.
         if escolha.finish_reason in ("length", "content_filter"):
             raise RespostaIncompleta(escolha.finish_reason)
-        return escolha.message.content or ""
+        return escolha.message
 
 
-_padrao: ClienteFoundry | None = None
+def _grande_demais(erro: openai.APIStatusError) -> bool:
+    if erro.status_code == 413:
+        return True
+    corpo = erro.body if isinstance(erro.body, dict) else {}
+    # O SDK entrega o "error" de dentro ou o corpo inteiro, conforme o provedor.
+    interno = corpo.get("error")
+    if isinstance(interno, dict):
+        corpo = interno
+    return (erro.code or corpo.get("code")) in _CODIGOS_GRANDE_DEMAIS
 
 
-def cliente_padrao() -> ClienteFoundry:
+_padrao: ClienteChat | None = None
+
+
+def cliente_padrao() -> ClienteChat:
     """Cliente das variáveis de ambiente, criado na primeira chamada e reaproveitado."""
     global _padrao
     if _padrao is None:
-        _padrao = ClienteFoundry(ler_configuracao())
+        _padrao = ClienteChat(ler_configuracao())
     return _padrao

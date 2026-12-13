@@ -61,7 +61,7 @@ flowchart LR
     EL -->|not eligible| Drop[Ignored:<br/>nothing saved]
     EL -->|eligible| IN{Inbound<br/>guardrail}
     IN -->|hand-off| Alert([Alert to the broker<br/>on the new chip])
-    IN -->|continue| LLM[LLM with tool calling<br/>Microsoft Foundry]
+    IN -->|continue| LLM[LLM with tool calling<br/>OpenAI-compatible provider]
     LLM -->|consultar_regioes| Sheets[(Broker's spreadsheets:<br/>regions, sales-stand schedule,<br/>documents by income)]
     LLM --> OUT{Outbound<br/>guardrail}
     OUT -->|allowed| WA
@@ -73,7 +73,7 @@ flowchart LR
 - **Eligibility lock:** the main number also carries personal chats, past clients and open negotiations. Before anything is saved, [`app/elegibilidade.py`](app/elegibilidade.py) decides whether the agent may touch a message. In `teste` mode only the numbers in `NUMEROS_LIBERADOS` pass; in `producao` mode, leads from a Click-to-WhatsApp ad and numbers that already have a conversation pass too. Everything else gets a 200, is not saved, and leaves only the event type and a masked number in the log. The broker's own replies from the app (echoes) only update existing conversations, and history and contact sync events are ignored.
 - **Alerts:** the new chip bought for the pilot receives the agent's alerts (hand-offs and blocked drafts).
 - **Service:** Python and FastAPI, deployed on Render.
-- **Model:** LLM with tool calling through Microsoft Foundry.
+- **Model:** LLM with tool calling through any provider with an OpenAI-compatible Chat Completions API, set by environment variables.
 - **Source of truth:** the broker's own spreadsheets in Google Drive. She never has to learn a new tool.
 
 ## Success metrics
@@ -120,7 +120,7 @@ docker compose up -d
 DATABASE_URL_TEST=postgresql://postgres:postgres@localhost:5433/agente_teste pytest -v
 ```
 
-The server needs `YCLOUD_WEBHOOK_SECRET`, `DATABASE_URL`, `FOUNDRY_ENDPOINT`, `FOUNDRY_API_KEY`, `FOUNDRY_DEPLOYMENT`, `YCLOUD_API_KEY` and `WHATSAPP_NUMERO_EMPRESA` (the main number, E.164). `AGENTE_MODO` and `NUMEROS_LIBERADOS` (comma-separated E.164 numbers, such as `+5511999998888`) control who is saved and who gets a reply:
+The server needs `YCLOUD_WEBHOOK_SECRET`, `DATABASE_URL`, `LLM_BASE_URL` (the OpenAI-compatible base URL, `https://`), `LLM_API_KEY`, `LLM_MODEL`, `YCLOUD_API_KEY` and `WHATSAPP_NUMERO_EMPRESA` (the main number, E.164). `AGENTE_MODO` and `NUMEROS_LIBERADOS` (comma-separated E.164 numbers, such as `+5511999998888`) control who is saved and who gets a reply:
 
 | `AGENTE_MODO` | Saved | Gets a reply |
 | --- | --- | --- |
@@ -128,7 +128,7 @@ The server needs `YCLOUD_WEBHOOK_SECRET`, `DATABASE_URL`, `FOUNDRY_ENDPOINT`, `F
 | `observacao` | listed numbers, ad leads, existing conversations | listed numbers |
 | `producao` | listed numbers, ad leads, existing conversations | everyone saved |
 
-A missing or invalid value stops the server from starting. The agent evals in `tests/test_evals.py` call the real model and run only when `FOUNDRY_API_KEY` is set. Create the tables with `python scripts/criar_tabelas.py`.
+`LLM_MAX_HISTORY_MESSAGES` (default 10) caps how many earlier messages go to the model; the system prompt always goes. `LLM_REASONING_EFFORT` (optional, such as `low`) is sent as `reasoning_effort` for models that reason before answering; their reasoning counts against the 300-token output cap. See `.env.example`. A missing or invalid value stops the server from starting. The agent evals in `tests/test_evals.py` call the real model and run only when `LLM_API_KEY` is set. `scripts/smoke_llm.py` checks the provider and tool calling without touching the database or WhatsApp. Create the tables with `python scripts/criar_tabelas.py`.
 
 ## Roadmap
 

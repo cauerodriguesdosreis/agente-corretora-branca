@@ -114,9 +114,9 @@ def test_servidor_nao_sobe_sem_segredo(monkeypatch):
 AMBIENTE_COMPLETO = {
     "YCLOUD_WEBHOOK_SECRET": SEGREDO,
     "DATABASE_URL": "postgresql://nao-conecta-na-subida",
-    "FOUNDRY_ENDPOINT": "https://recurso.openai.azure.com",
-    "FOUNDRY_API_KEY": "chave",
-    "FOUNDRY_DEPLOYMENT": "modelo",
+    "LLM_BASE_URL": "https://provedor.exemplo/v1",
+    "LLM_API_KEY": "chave",
+    "LLM_MODEL": "modelo",
     "YCLOUD_API_KEY": "chave",
     "WHATSAPP_NUMERO_EMPRESA": "+5511900001111",
 }
@@ -132,9 +132,10 @@ def test_servidor_sobe_com_todas_as_variaveis(monkeypatch):
 @pytest.mark.parametrize(
     "variavel, valor",
     [
-        ("FOUNDRY_ENDPOINT", ""),
-        ("FOUNDRY_API_KEY", ""),
-        ("FOUNDRY_DEPLOYMENT", ""),
+        ("LLM_BASE_URL", ""),
+        ("LLM_API_KEY", ""),
+        ("LLM_MODEL", ""),
+        ("LLM_MAX_HISTORY_MESSAGES", "zero"),
         ("YCLOUD_API_KEY", ""),
         ("WHATSAPP_NUMERO_EMPRESA", ""),
         ("WHATSAPP_NUMERO_EMPRESA", "11900001111"),

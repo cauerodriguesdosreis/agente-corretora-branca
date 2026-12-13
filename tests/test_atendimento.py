@@ -350,3 +350,29 @@ async def test_resposta_incompleta_da_ia_nao_e_enviada(banco, envio, capsys):
 
     assert envio.enviados == []
     assert f"Falha no atendimento: RespostaIncompleta {NUMERO_MASCARADO}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("motivo, status", [("limite_de_requisicoes", 429), ("pedido_grande_demais", 413)])
+async def test_limite_do_provedor_vai_para_o_log_e_nao_responde(banco, envio, capsys, motivo, status):
+    from app.llm import LimiteDoProvedor
+
+    class IANoLimite:
+        def completar(self, mensagens):
+            raise LimiteDoProvedor(motivo, status, len(mensagens))
+
+    await processar(
+        banco.gravar_do_lead("Quero saber do apartamento"),
+        espera=0,
+        llm=IANoLimite(),
+        enviar=envio,
+        agora=lambda: DE_DIA,
+    )
+
+    # Nada inventado para o lead e o agente continua com a conversa: a
+    # próxima mensagem tenta de novo.
+    assert envio.enviados == []
+    assert banco.estados[LEAD] == "agente"
+    log = capsys.readouterr().out
+    assert f"motivo={motivo} status={status} mensagens_enviadas=2 historico=0 novas=1 {NUMERO_MASCARADO}" in log
+    assert "apartamento" not in log
+    assert LEAD not in log

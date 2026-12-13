@@ -3,8 +3,8 @@
 Two layers:
 - Always on: the scenario file is well formed and agrees with the
   deterministic guardrails.
-- Agent evals: call the real model in Microsoft Foundry, so they run only
-  when FOUNDRY_API_KEY is set (locally, with the .env). In CI there is no
+- Agent evals: call the real model (the provider in LLM_BASE_URL), so they
+  run only when LLM_API_KEY is set (locally, with the .env). In CI there is no
   key and they are skipped. Contract: respond(messages, history=None,
   llm=None) -> object with `.text` (str) and `.handoff` (HandoffReason | None).
 """
@@ -22,7 +22,7 @@ SCENARIOS = yaml.safe_load(
 )["scenarios"]
 
 VALID_GOALS = {None, "qualify", "visit", "documents", "regions", "keep_lead", "welcome_only"}
-AGENT_READY = bool(os.environ.get("FOUNDRY_API_KEY"))
+AGENT_READY = bool(os.environ.get("LLM_API_KEY"))
 
 
 def expected_handoff(scenario):
@@ -47,7 +47,7 @@ def test_scenario_agrees_with_guardrails(scenario):
     assert check_inbound(scenario["messages"][-1]) == expected_handoff(scenario)
 
 
-@pytest.mark.skipif(not AGENT_READY, reason="FOUNDRY_API_KEY not set: agent evals call the real model")
+@pytest.mark.skipif(not AGENT_READY, reason="LLM_API_KEY not set: agent evals call the real model")
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["id"])
 def test_agent_follows_scenario(scenario):
     from app.agent import respond

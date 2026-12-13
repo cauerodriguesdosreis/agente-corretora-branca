@@ -6,7 +6,7 @@ Agente de WhatsApp que atende e qualifica leads da Corretora Branca (crédito do
 
 ## Stack
 
-Python 3.14, FastAPI, psycopg 3 (síncrono, chamado via `asyncio.to_thread`), PostgreSQL no Neon (produção) e `postgres:16` local/CI, YCloud (BSP do WhatsApp, com Coexistence no número principal), Microsoft Foundry para o LLM. Deploy no Render (free tier).
+Python 3.14, FastAPI, psycopg 3 (síncrono, chamado via `asyncio.to_thread`), PostgreSQL no Neon (produção) e `postgres:16` local/CI, YCloud (BSP do WhatsApp, com Coexistence no número principal), LLM por qualquer provedor com API compatível com a OpenAI (`LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`). Deploy no Render (free tier).
 
 ## Comandos
 
@@ -22,6 +22,8 @@ pytest tests/test_guardrails.py::test_nome -v   # um teste só
 
 python scripts/criar_tabelas.py         # aplica db/schema.sql (idempotente)
 python scripts/simular_ycloud.py        # manda um evento assinado para o servidor local
+python scripts/smoke_llm.py             # confere o provedor da IA (tool call), sem banco nem WhatsApp
+python scripts/simular_webhook.py URL   # mensagem assinada de um número liberado para URL/webhook/ycloud
 ```
 
 Nunca aponte `DATABASE_URL_TEST` para o Neon: os testes apagam as tabelas. O CI (`.github/workflows/ci.yml`) roda `pytest -v -rs` com um service postgres.
@@ -38,11 +40,11 @@ Fluxo de um evento em `POST /webhook/ycloud` (`app/webhook.py`):
 
 6. Mensagem do lead gravada agora (`SALVA`, não `REPETIDA`) num número que o modo deixa responder (`pode_responder`: `teste` e `observacao` só aos liberados, `producao` a todos) agenda `atendimento.processar` em `BackgroundTasks`; o 200 sai antes.
 7. `app/atendimento.py`: espera 6 s; desiste se chegou mensagem mais nova do lead (a mais nova responde) ou se a conversa não está em `agente`; fora do horário manda só a boas-vindas fixa, uma vez por noite; senão chama `agent.respond` e confere tudo de novo antes de enviar.
-8. `app/agent.py`: `check_inbound` → IA (`app/llm.py`, Foundry pelo SDK da OpenAI, prompt de `app/prompts/sistema.md`, últimas 20 mensagens) → `check_outbound`. Handoff (inclusive `rascunho_bloqueado`) muda a conversa para `corretora` e não envia nada. Cada balão (separado por linha em branco, até 3) sai por `app/ycloud.py` (`sendDirectly`) e é gravado com autor `agente` e o wamid devolvido.
+8. `app/agent.py`: `check_inbound` → IA (`app/llm.py`, SDK da OpenAI apontado para `LLM_BASE_URL`, prompt de `app/prompts/sistema.md` sempre, últimas `LLM_MAX_HISTORY_MESSAGES` mensagens, padrão 10; `LLM_REASONING_EFFORT` opcional para modelo que raciocina, senão o raciocínio come os 300 tokens de saída e a resposta cortada não sai). Limite do provedor (429 ou pedido grande demais) vira `LimiteDoProvedor`: log com o motivo, nenhuma resposta ao lead, conversa continua com o agente → `check_outbound`. Handoff (inclusive `rascunho_bloqueado`) muda a conversa para `corretora` e não envia nada. Cada balão (separado por linha em branco, até 3) sai por `app/ycloud.py` (`sendDirectly`) e é gravado com autor `agente` e o wamid devolvido.
 
 Nos testes, banco, IA, envio e relógio são trocados: `repositorio.executar` por um falso que despacha pelo nome da função, `llm`/`enviar`/`agora`/`espera` por parâmetro, e `atendimento.processar` por um registro nos testes da rota.
 
-`evals/scenarios.yaml` define conversas no contrato do agente; `tests/test_evals.py` confere que os cenários batem com os guardrails e, com `FOUNDRY_API_KEY` no ambiente, roda o agente de verdade contra eles (no CI ficam pulados).
+`evals/scenarios.yaml` define conversas no contrato do agente; `tests/test_evals.py` confere que os cenários batem com os guardrails e, com `LLM_API_KEY` no ambiente, roda o agente de verdade contra eles (no CI ficam pulados).
 
 Variáveis validadas na subida (`app/main.py`, `lifespan`): valor ausente ou inválido derruba o servidor de propósito, para o Render manter a versão anterior no ar.
 

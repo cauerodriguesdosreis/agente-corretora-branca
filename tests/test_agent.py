@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -11,10 +12,12 @@ from app.agent import (
     MAX_RODADAS_FERRAMENTAS,
     PREFIXO_CORRETORA,
     descrever,
+    mensagem_de_sistema,
     primeiro_contato,
     respond,
     separar_baloes,
 )
+from app import ferramentas
 from app.ferramentas import FERRAMENTAS
 from app.guardrails import HandoffReason
 from app.prompts import prompt_do_sistema
@@ -81,7 +84,7 @@ def test_chat_tem_prompt_historico_e_mensagens_novas():
 
     (chat,) = ia.chamadas
     assert chat == [
-        {"role": "system", "content": prompt_do_sistema()},
+        {"role": "system", "content": mensagem_de_sistema()},
         {"role": "user", "content": "Oi"},
         {"role": "assistant", "content": "Oie! Aqui é o Cauê"},
         {"role": "assistant", "content": PREFIXO_CORRETORA + "Oi, sou a Branca"},
@@ -100,7 +103,7 @@ def test_historico_leva_so_as_ultimas_10_mensagens_por_padrao(monkeypatch):
 
     (chat,) = ia.chamadas
     # Prompt de sistema sempre primeiro, mensagem nova sempre por último.
-    assert chat[0] == {"role": "system", "content": prompt_do_sistema()}
+    assert chat[0] == {"role": "system", "content": mensagem_de_sistema()}
     assert chat[-1] == {"role": "user", "content": "Oi"}
     assert [m["content"] for m in chat[1:-1]] == [f"mensagem {i}" for i in range(20, 30)]
 
@@ -359,3 +362,18 @@ def test_primeiro_contato():
     assert primeiro_contato([])
     assert primeiro_contato([Registro("lead", "Oi"), Registro("lead", None, tipo="audio")])
     assert not primeiro_contato([Registro("lead", "Oi"), Registro("agente", "Oie!")])
+
+
+# --- Data no prompt ---------------------------------------------------------------
+
+
+def test_mensagem_de_sistema_termina_com_a_data_de_hoje(monkeypatch):
+    # 02h UTC de 17/12 ainda é 16/12 em São Paulo.
+    monkeypatch.setattr(ferramentas, "agora", lambda: datetime(2026, 12, 17, 2, 0, tzinfo=timezone.utc))
+    ia = IAFalsa()
+
+    respond(["Oi"], llm=ia)
+
+    sistema = ia.chamadas[0][0]["content"]
+    assert sistema.startswith(prompt_do_sistema())
+    assert sistema.endswith("\n\nHoje é quarta-feira, 16/12/2026.")

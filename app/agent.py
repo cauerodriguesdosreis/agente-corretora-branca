@@ -20,7 +20,7 @@ from typing import Any, Protocol
 
 from app import ferramentas
 from app import llm as llm_modulo
-from app.guardrails import HandoffReason, check_inbound, check_outbound
+from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
 from app.prompts import prompt_do_sistema
 
 MAX_BALOES = 3
@@ -200,11 +200,21 @@ def _montar_chat(
 ) -> list[dict[str, Any]]:
     # O prompt de sistema vai sempre; o corte é só no histórico, que é o que
     # cresce e estoura o limite de entrada do provedor.
-    chat = [{"role": "system", "content": prompt_do_sistema()}]
+    chat = [{"role": "system", "content": mensagem_de_sistema()}]
     for anterior in list(history)[-limite:]:
         chat.append(_para_chat(anterior))
     chat.extend({"role": "user", "content": texto} for texto in messages)
     return chat
+
+
+def mensagem_de_sistema() -> str:
+    """Prompt do arquivo mais a data de hoje, no fuso de São Paulo.
+
+    Sem a data, a IA não sabe que dia é: dizia "amanhã, segunda" numa
+    quarta. O relógio é o mesmo das ferramentas (ferramentas.agora).
+    """
+    hoje = ferramentas.agora().astimezone(SAO_PAULO)
+    return f"{prompt_do_sistema()}\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
 
 
 def _para_chat(mensagem: MensagemDaConversa) -> dict[str, str]:

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import atendimento, repositorio
+from app.agent import APRESENTACAO
 from app.atendimento import BOAS_VINDAS, inicio_fora_do_horario, processar, separar_novas
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO
@@ -82,7 +83,7 @@ class BancoFalso:
 
 
 class IAFalsa:
-    def __init__(self, resposta="Oie! Aqui é o Cauê 😊\n\nVocê já fez análise de crédito?", ao_responder=None):
+    def __init__(self, resposta="Maravilha! 😊\n\nVocê já fez análise de crédito?", ao_responder=None):
         self.resposta = resposta
         self.ao_responder = ao_responder
         self.chamadas = []
@@ -142,23 +143,29 @@ def atender(ia, envio):
 async def test_cada_balao_vira_uma_mensagem_gravada_com_o_wamid(banco, ia, envio, atender):
     await atender(banco.gravar_do_lead("Oi, vi o anúncio"))
 
+    # Primeiro contato: a apresentação fixa vem antes dos balões da IA.
     assert envio.enviados == [
-        (LEAD, "Oie! Aqui é o Cauê 😊"),
+        (LEAD, APRESENTACAO),
+        (LEAD, "Maravilha! 😊"),
         (LEAD, "Você já fez análise de crédito?"),
     ]
     assert banco.do_agente() == [
-        ("wamid.agente1", "Oie! Aqui é o Cauê 😊"),
-        ("wamid.agente2", "Você já fez análise de crédito?"),
+        ("wamid.agente1", APRESENTACAO),
+        ("wamid.agente2", "Maravilha! 😊"),
+        ("wamid.agente3", "Você já fez análise de crédito?"),
     ]
 
 
-async def test_o_que_ja_foi_respondido_vai_como_historico(banco, ia, atender):
+async def test_o_que_ja_foi_respondido_vai_como_historico(banco, ia, envio, atender):
     await atender(banco.gravar_do_lead("Oi"))
     await atender(banco.gravar_do_lead("Primeiro contato"))
 
     chat = ia.chamadas[1]
-    assert [m["role"] for m in chat] == ["system", "user", "assistant", "assistant", "user"]
+    assert [m["role"] for m in chat] == ["system", "user", "assistant", "assistant", "assistant", "user"]
+    assert chat[2] == {"role": "assistant", "content": APRESENTACAO}
     assert chat[-1] == {"role": "user", "content": "Primeiro contato"}
+    # Na segunda resposta o agente já se apresentou: só os balões da IA.
+    assert [texto for _, texto in envio.enviados[3:]] == ["Maravilha! 😊", "Você já fez análise de crédito?"]
 
 
 async def test_espera_o_tempo_configurado(banco, ia, envio, monkeypatch):
@@ -190,7 +197,7 @@ async def test_mensagem_mais_nova_responde_e_a_anterior_desiste(banco, ia, envio
         {"role": "user", "content": "Oi"},
         {"role": "user", "content": "Quanto custa o apartamento?"},
     ]
-    assert len(envio.enviados) == 2
+    assert len(envio.enviados) == 3  # apresentação + 2 balões
 
 
 async def test_mensagem_que_chega_durante_a_ia_cancela_o_envio(banco, envio, atender, monkeypatch):
@@ -336,11 +343,11 @@ async def test_mensagem_gravada_durante_o_envio_ainda_e_respondida(banco, envio,
 
     ia = IAFalsa()
     await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=enviar_e_lead_escreve, agora=lambda: DE_DIA)
-    assert len(envio.enviados) == 2
+    assert len(envio.enviados) == 3  # apresentação + 2 balões
 
     await atender(segunda["mensagem"])
 
-    assert len(envio.enviados) == 4
+    assert len(envio.enviados) == 5
 
 
 async def test_resposta_incompleta_da_ia_nao_e_enviada(banco, envio, capsys):

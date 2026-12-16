@@ -6,7 +6,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agent import MAX_RODADAS_FERRAMENTAS, PREFIXO_CORRETORA, descrever, respond, separar_baloes
+from app.agent import (
+    APRESENTACAO,
+    MAX_RODADAS_FERRAMENTAS,
+    PREFIXO_CORRETORA,
+    descrever,
+    primeiro_contato,
+    respond,
+    separar_baloes,
+)
 from app.ferramentas import FERRAMENTAS
 from app.guardrails import HandoffReason
 from app.prompts import prompt_do_sistema
@@ -54,6 +62,10 @@ class Registro:
     autor: str
     texto: str | None
     tipo: str = "text"
+
+
+# O agente já falou: sem o balão da apresentação, que tem testes próprios.
+JA_CONVERSANDO = [Registro("lead", "Oi"), Registro("agente", "Oie! Aqui é o Cauê")]
 
 
 def test_chat_tem_prompt_historico_e_mensagens_novas():
@@ -144,7 +156,7 @@ def test_rascunho_bloqueado_nao_devolve_o_texto():
 def test_resposta_permitida_volta_em_baloes():
     ia = IAFalsa("Oie! 😊\n\nVocê já fez análise de crédito?\n \nOu é seu primeiro contato?")
 
-    turno = respond(["Oi"], llm=ia)
+    turno = respond(["Oi"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.handoff is None
     assert turno.baloes == ["Oie! 😊", "Você já fez análise de crédito?", "Ou é seu primeiro contato?"]
@@ -165,7 +177,7 @@ def test_quebra_de_linha_simples_fica_no_mesmo_balao():
 def test_sem_tool_call_responde_em_uma_chamada(capsys):
     ia = IAFalsa("Oie!")
 
-    turno = respond(["Oi"], llm=ia)
+    turno = respond(["Oi"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.text == "Oie!"
     assert (turno.ferramentas, turno.rodadas) == ([], 0)
@@ -179,7 +191,7 @@ def test_loop_executa_a_ferramenta_e_devolve_o_resultado_para_a_ia(capsys):
         "Tem sim, em Interlagos! 😊\n\nQuer agendar uma visita?",
     )
 
-    turno = respond(["Tem algo perto de Interlagos?"], llm=ia)
+    turno = respond(["Tem algo perto de Interlagos?"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.baloes == ["Tem sim, em Interlagos! 😊", "Quer agendar uma visita?"]
     assert (turno.ferramentas, turno.rodadas) == (["consultar_regioes"], 1)
@@ -232,7 +244,7 @@ def test_estouro_de_rodadas_forca_resposta_em_texto(capsys):
         pede(("3", "consultar_horarios_plantao", "{}"), conteudo="Vou confirmar com a Corretora Branca 😊"),
     )
 
-    turno = respond(["Me conta tudo"], llm=ia)
+    turno = respond(["Me conta tudo"], history=JA_CONVERSANDO, llm=ia)
 
     assert ia.escolhas == ["auto"] * MAX_RODADAS_FERRAMENTAS + ["none"]
     assert len(ia.chamadas) == MAX_RODADAS_FERRAMENTAS + 1
@@ -254,7 +266,7 @@ def test_estouro_sem_texto_vira_resposta_vazia():
 def test_ferramenta_desconhecida_volta_erro_para_a_ia_e_nao_vai_ao_log(capsys):
     ia = IAFalsa(pede(("x", "meu_cpf_e_12345678900", "{}")), "Oie!")
 
-    turno = respond(["Oi"], llm=ia)
+    turno = respond(["Oi"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.text == "Oie!"
     assert "erro" in json.loads(ia.chamadas[1][-1]["content"])
@@ -313,3 +325,37 @@ def test_log_marca_vazio_quando_a_ferramenta_nao_encontra(capsys):
     log = capsys.readouterr().out
     assert "chamadas=consultar_regioes:vazio,consultar_regioes" in log
     assert "Leste" not in log
+
+
+# --- Apresentação ---------------------------------------------------------------
+
+
+def test_primeira_resposta_comeca_pela_apresentacao_fora_do_limite_de_baloes():
+    ia = IAFalsa("Temos sim!\n\nVocê já visitou?\n\nOu é seu primeiro contato?")
+
+    turno = respond(["Tem algo em Interlagos?"], history=[Registro("lead", "Oi")], llm=ia)
+
+    assert turno.baloes == [APRESENTACAO, "Temos sim!", "Você já visitou?", "Ou é seu primeiro contato?"]
+    assert turno.text.startswith(APRESENTACAO + "\n\nTemos sim!")
+
+
+@pytest.mark.parametrize("autor", ["agente", "corretora"])
+def test_sem_apresentacao_depois_que_alguem_da_corretora_falou(autor):
+    ia = IAFalsa("Maravilha!")
+
+    turno = respond(["Sou CLT"], history=[Registro("lead", "Oi"), Registro(autor, "Oi!")], llm=ia)
+
+    assert turno.baloes == ["Maravilha!"]
+
+
+def test_apresentacao_nao_vai_sozinha_nem_em_rascunho_bloqueado():
+    assert respond(["Oi"], llm=IAFalsa("")).baloes == []
+    bloqueado = respond(["Qual a parcela?"], llm=IAFalsa("A parcela fica em 800 por mês"))
+    assert bloqueado.handoff is HandoffReason.BLOCKED_DRAFT
+    assert bloqueado.text == ""
+
+
+def test_primeiro_contato():
+    assert primeiro_contato([])
+    assert primeiro_contato([Registro("lead", "Oi"), Registro("lead", None, tipo="audio")])
+    assert not primeiro_contato([Registro("lead", "Oi"), Registro("agente", "Oie!")])

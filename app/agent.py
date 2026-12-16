@@ -24,6 +24,13 @@ from app.guardrails import HandoffReason, check_inbound, check_outbound
 from app.prompts import prompt_do_sistema
 
 MAX_BALOES = 3
+# Primeiro balão da conversa, fixo e fora do limite de MAX_BALOES. Pelo
+# código, e não pelo prompt: a IA ora esquecia, ora se apresentava de novo
+# no meio da conversa.
+APRESENTACAO = (
+    "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 "
+    "Se preferir falar direto com ela, é só me pedir!"
+)
 # Uma rodada costuma bastar (ex.: regiões); duas cobrem "regiões e horários".
 # Mais que isso é a IA andando em círculo, e cada rodada é uma requisição a
 # mais na cota do provedor e segundos a mais com o lead esperando.
@@ -103,7 +110,18 @@ def respond(
         )
 
     baloes = separar_baloes(rascunho)
+    if baloes and primeiro_contato(history or ()):
+        baloes = [APRESENTACAO, *baloes]
     return Turno(text="\n\n".join(baloes), baloes=baloes, ferramentas=nomes, rodadas=rodadas)
+
+
+def primeiro_contato(history: Sequence[MensagemDaConversa]) -> bool:
+    """Nem o agente nem a corretora falaram ainda nesta conversa.
+
+    A boas-vindas de fora do horário conta como fala do agente: quem já a
+    recebeu não ganha uma segunda apresentação.
+    """
+    return not any(m.autor in ("agente", "corretora") for m in history)
 
 
 def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> tuple[str, list[str], int]:

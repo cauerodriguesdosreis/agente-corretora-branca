@@ -1,0 +1,11 @@
+tipo_renda,documento,obrigatorio,observacao
+CLT,RG/CPF ou CNH,sim,
+CLT,Carteira de Trabalho Digital,sim,
+CLT,Dois últimos holerites,sim,
+CLT,Extrato do FGTS,,Se possuir
+CLT,Comprovante de endereço,sim,
+CLT,E-mail,sim,
+Autonomo,RG/CPF ou CNH,sim,
+Autonomo,Três últimos extratos bancários,sim,
+Autonomo,Comprovante de endereço,sim,
+Autonomo,E-mail,sim,

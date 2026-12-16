@@ -299,3 +299,17 @@ def test_erros_do_provedor_no_meio_do_loop_sobem_iguais(erro):
 
     with pytest.raises(type(excecao)):
         respond(["Oi"], llm=IAQueFalhaNaSegunda(pede(("1", "consultar_regioes", "{}"))))
+
+
+def test_log_marca_vazio_quando_a_ferramenta_nao_encontra(capsys):
+    ia = IAFalsa(
+        pede(("1", "consultar_regioes", '{"zona_sp": "Zona Leste"}'), ("2", "consultar_regioes", '{"regiao": "Interlagos"}')),
+        "Na Zona Leste ainda não, mas na Zona Sul tem!",
+    )
+
+    turno = respond(["Tem na Zona Leste?"], llm=ia)
+
+    assert turno.ferramentas == ["consultar_regioes:vazio", "consultar_regioes"]
+    log = capsys.readouterr().out
+    assert "chamadas=consultar_regioes:vazio,consultar_regioes" in log
+    assert "Leste" not in log

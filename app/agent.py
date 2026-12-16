@@ -129,15 +129,15 @@ def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> tu
         chat.append(_mensagem_assistant(mensagem.content, chamadas))
         for chamada in chamadas:
             nome = chamada.function.name
+            resultado = ferramentas.executar(nome, chamada.function.arguments)
             # Nome inventado pela IA não vai para o log: poderia carregar texto da conversa.
-            nomes.append(nome if nome in ferramentas.NOMES else "desconhecida")
-            chat.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": chamada.id,
-                    "content": ferramentas.executar(nome, chamada.function.arguments),
-                }
-            )
+            rotulo = nome if nome in ferramentas.NOMES else "desconhecida"
+            # ":vazio" mostra no log quando a IA procurou e não achou, sem
+            # expor o que ela procurou.
+            if ferramentas.nao_encontrou(resultado):
+                rotulo += ":vazio"
+            nomes.append(rotulo)
+            chat.append({"role": "tool", "tool_call_id": chamada.id, "content": resultado})
     if rodadas:
         # Só nomes e contagem: argumentos e resultados podem trazer dados do lead.
         print(f"Ferramentas: rodadas={rodadas} chamadas={','.join(nomes)}")

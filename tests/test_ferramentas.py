@@ -2,6 +2,7 @@
 
 import json
 import shutil
+from datetime import datetime
 
 import pytest
 
@@ -12,7 +13,9 @@ from app.ferramentas import (
     consultar_horarios_plantao,
     consultar_regioes,
     executar,
+    nao_encontrou,
 )
+from app.guardrails import SAO_PAULO
 
 
 @pytest.fixture
@@ -28,34 +31,88 @@ def pasta_dados(tmp_path, monkeypatch):
 
 # --- consultar_regioes ------------------------------------------------------
 
-
-def test_regioes_lista_as_cinco_ativas():
-    nomes = [r["regiao"] for r in consultar_regioes()["regioes"]]
-    assert nomes == ["Campo Limpo", "Avenida Guido Caloi", "Interlagos", "Santo Amaro", "Av. Giovanni Gronchi"]
+TODAS = ["Campo Limpo", "Avenida Guido Caloi", "Interlagos", "Santo Amaro", "Av. Giovanni Gronchi"]
 
 
-def test_regioes_ambos_vira_em_algumas_unidades():
-    interlagos = next(r for r in consultar_regioes()["regioes"] if r["regiao"] == "Interlagos")
+def nomes(resultado):
+    return [r["regiao"] for r in resultado.get("regioes") or resultado["regioes_com_lancamento"]]
+
+
+def test_regioes_sem_filtro_lista_as_cinco_ativas():
+    resultado = consultar_regioes()
+    assert resultado["encontrou"] is True
+    assert nomes(resultado) == TODAS
+
+
+def test_regioes_ambos_vira_em_algumas_unidades_e_sai_a_referencia_publica():
+    (interlagos,) = consultar_regioes("Interlagos")["regioes"]
     assert interlagos == {
         "regiao": "Interlagos",
         "zona_sp": "Zona Sul",
         "dormitorios_disponiveis": "1 e 2",
         "varanda": "em algumas unidades",
         "vaga_de_garagem": "em algumas unidades",
+        "referencia_publica": "perto da estação Jurubatuba do trem e do shopping Interlagos",
     }
 
 
-def test_regioes_filtra_por_zona_sem_ligar_para_acento_e_caixa():
-    assert len(consultar_regioes("zona sul")["regioes"]) == 5
-    assert consultar_regioes("Zona Norte") == {"regioes": []}
+@pytest.mark.parametrize(
+    "regiao, referencia",
+    [
+        ("Campo Limpo", "perto da estação Campo Limpo do metrô"),
+        ("Guido Caloi", "perto da estação Santo Amaro do metrô"),
+    ],
+)
+def test_referencias_publicas_liberadas(regiao, referencia):
+    (achada,) = consultar_regioes(regiao)["regioes"]
+    assert achada["referencia_publica"] == referencia
+
+
+@pytest.mark.parametrize("regiao", ["Santo Amaro", "Giovanni Gronchi"])
+def test_referencia_vazia_nao_sai(regiao):
+    (achada,) = consultar_regioes(regiao)["regioes"]
+    assert "referencia_publica" not in achada
+
+
+@pytest.mark.parametrize(
+    "argumentos, esperado",
+    [
+        ({"regiao": "interlagos"}, ["Interlagos"]),
+        ({"regiao": "giovanni gronchi"}, ["Av. Giovanni Gronchi"]),
+        ({"regiao": "Avenida Giovanni Gronchi"}, ["Av. Giovanni Gronchi"]),
+        ({"regiao": "SANTO AMARO"}, ["Santo Amaro"]),
+        ({"regiao": "perto de Interlagos"}, ["Interlagos"]),
+        ({"zona_sp": "sul"}, TODAS),
+        ({"zona_sp": "Zona Sul"}, TODAS),
+        # A IA trocou os campos: o bairro veio em zona_sp.
+        ({"zona_sp": "Interlagos"}, ["Interlagos"]),
+        ({"regiao": "Zona Sul"}, TODAS),
+        ({"regiao": "Interlagos", "zona_sp": "Zona Sul"}, ["Interlagos"]),
+        # Zona errada não apaga o bairro que casou.
+        ({"regiao": "Interlagos", "zona_sp": "Zona Leste"}, ["Interlagos"]),
+    ],
+)
+def test_regioes_sem_acento_por_trecho_e_com_campos_trocados(argumentos, esperado):
+    resultado = consultar_regioes(**argumentos)
+    assert resultado["encontrou"] is True
+    assert nomes(resultado) == esperado
+
+
+@pytest.mark.parametrize("argumentos", [{"zona_sp": "Zona Leste"}, {"regiao": "Osasco"}, {"regiao": "a"}])
+def test_regiao_sem_lancamento_devolve_todas_as_que_tem(argumentos):
+    resultado = consultar_regioes(**argumentos)
+    assert resultado["encontrou"] is False
+    assert "regioes" not in resultado
+    assert nomes(resultado) == TODAS
 
 
 def test_observacao_interna_nunca_sai():
-    resultado = executar("consultar_regioes", "{}")
-    assert "observacao_interna" not in resultado
-    # Nem o conteúdo da anotação, por outro nome.
-    for trecho in ("Jurubatuba", "Horto", "metrô", "shopping"):
-        assert trecho not in resultado
+    for argumentos in ("{}", '{"regiao": "Campo Limpo"}', '{"zona_sp": "Zona Leste"}'):
+        resultado = executar("consultar_regioes", argumentos)
+        assert "observacao_interna" not in resultado
+        # Nem o conteúdo da anotação, por outro nome.
+        assert "Horto" not in resultado
+        assert "5 minutos" not in resultado
 
 
 def test_regiao_sem_lancamento_ativo_nao_aparece(pasta_dados):
@@ -64,34 +121,38 @@ def test_regiao_sem_lancamento_ativo_nao_aparece(pasta_dados):
         arquivo.read_text(encoding="utf-8").replace("Interlagos,Zona Sul,1 e 2,sim", "Interlagos,Zona Sul,1 e 2,não"),
         encoding="utf-8",
     )
-    nomes = [r["regiao"] for r in consultar_regioes()["regioes"]]
-    assert "Interlagos" not in nomes
-    assert len(nomes) == 4
+    assert "Interlagos" not in nomes(consultar_regioes())
+    resultado = consultar_regioes("Interlagos")
+    assert resultado["encontrou"] is False
+    assert len(resultado["regioes_com_lancamento"]) == 4
 
 
 # --- consultar_documentos ---------------------------------------------------
 
 
-def test_documentos_clt():
-    resultado = consultar_documentos("CLT")
-    assert resultado["tipo_renda"] == "CLT"
-    assert [d["documento"] for d in resultado["documentos"]] == [
-        "RG/CPF ou CNH",
-        "Carteira de Trabalho Digital",
-        "Dois últimos holerites",
-        "Extrato do FGTS",
-        "Comprovante de endereço",
-        "E-mail",
-    ]
-    fgts = resultado["documentos"][3]
-    assert fgts == {"documento": "Extrato do FGTS", "obrigatorio": False, "observacao": "Se possuir"}
+def test_documentos_clt_em_texto_pronto_na_ordem_da_planilha():
+    assert consultar_documentos("CLT") == {
+        "tipo_renda": "CLT",
+        "lista": (
+            "RG/CPF ou CNH\n"
+            "Carteira de Trabalho Digital\n"
+            "Dois últimos holerites\n"
+            "Extrato do FGTS, se possuir\n"
+            "Comprovante de endereço\n"
+            "E-mail"
+        ),
+    }
 
 
 def test_documentos_autonomo_aceita_acento():
     resultado = consultar_documentos("autônomo")
     assert resultado["tipo_renda"] == "Autonomo"
-    assert len(resultado["documentos"]) == 4
-    assert all(d["obrigatorio"] for d in resultado["documentos"])
+    assert resultado["lista"].splitlines() == [
+        "RG/CPF ou CNH",
+        "Três últimos extratos bancários",
+        "Comprovante de endereço",
+        "E-mail",
+    ]
 
 
 def test_documentos_tipo_invalido_vira_erro():
@@ -101,35 +162,134 @@ def test_documentos_tipo_invalido_vira_erro():
 
 # --- consultar_horarios_plantao ---------------------------------------------
 
-
-def test_horarios_semana_toda():
-    plantao = consultar_horarios_plantao()["plantao"]
-    assert [p["dia_semana"] for p in plantao] == list(ferramentas.DIAS_SEMANA)
-    assert plantao[0]["manha"] == "9h às 12h"
-    assert plantao[0]["noite"] == "19h às 20h"
-    assert plantao[0]["local_plantao"] == "Guarapiranga, Guido Caloi, Campo Limpo e Interlagos"
+LOCAIS = ["Guarapiranga", "Guido Caloi", "Campo Limpo", "Interlagos"]
 
 
-@pytest.mark.parametrize("dia", ["Sábado", "sabado", "SÁBADO"])
-def test_horarios_de_um_dia(dia):
-    (sabado,) = consultar_horarios_plantao(dia)["plantao"]
-    assert sabado["manha"] == "9h às 12h"
-    assert sabado["tarde"] == "Apenas combinando diretamente com a corretora"
+@pytest.fixture
+def relogio(monkeypatch):
+    """Troca o relógio das ferramentas: relogio(2026, 12, 16) é aquele dia às 10h em São Paulo."""
+
+    def acertar(ano, mes, dia, hora=10):
+        monkeypatch.setattr(ferramentas, "agora", lambda: datetime(ano, mes, dia, hora, tzinfo=SAO_PAULO))
+
+    return acertar
 
 
-def test_horarios_aceita_feira():
-    (segunda,) = consultar_horarios_plantao("segunda-feira")["plantao"]
-    assert segunda["dia_semana"] == "Segunda"
+def test_horarios_manha_no_primeiro_dia_depois_de_hoje(relogio):
+    relogio(2026, 12, 16)  # quarta
+    assert consultar_horarios_plantao("manha") == {
+        "encontrou": True,
+        "dia": "quinta-feira, 17/12",
+        "horarios": ["9h", "11h"],
+        "locais": LOCAIS,
+    }
 
 
-def test_horarios_so_ativos(pasta_dados):
+@pytest.mark.parametrize("periodo, horarios", [("tarde", ["14h", "16h"]), ("noite", ["19h", "19h30"])])
+def test_horarios_por_periodo(relogio, periodo, horarios):
+    relogio(2026, 12, 16)
+    resultado = consultar_horarios_plantao(periodo)
+    assert resultado["horarios"] == horarios
+    assert resultado["dia"] == "quinta-feira, 17/12"
+
+
+def test_hoje_nunca_e_oferecido(relogio):
+    relogio(2026, 12, 16, hora=7)
+    assert consultar_horarios_plantao("manha")["dia"] == "quinta-feira, 17/12"
+
+
+def test_horario_aceita_acento_no_periodo(relogio):
+    relogio(2026, 12, 16)
+    assert consultar_horarios_plantao("Manhã")["horarios"] == ["9h", "11h"]
+
+
+def test_pula_domingo(relogio):
+    relogio(2026, 12, 19)  # sábado
+    assert consultar_horarios_plantao("manha")["dia"] == "segunda-feira, 21/12"
+
+
+def test_sabado_de_manha_sim_a_tarde_so_combinando(relogio):
+    relogio(2026, 12, 16)
+    assert consultar_horarios_plantao("manha", "Sábado")["dia"] == "sábado, 19/12"
+    # Sábado à tarde é "Apenas combinando": com o dia pedido, não acha.
+    assert consultar_horarios_plantao("tarde", "sabado")["encontrou"] is False
+
+
+def test_sexta_a_tarde_pula_o_fim_de_semana(relogio):
+    relogio(2026, 12, 11)  # sexta
+    # Sábado à tarde é só combinando e domingo não tem plantão.
+    assert consultar_horarios_plantao("tarde")["dia"] == "segunda-feira, 14/12"
+
+
+def test_aceita_dia_com_feira(relogio):
+    relogio(2026, 12, 16)
+    assert consultar_horarios_plantao("tarde", "segunda-feira")["dia"] == "segunda-feira, 21/12"
+
+
+def test_pula_natal_e_ano_novo(relogio):
+    relogio(2026, 12, 24)  # quinta; 25/12 é sexta
+    assert consultar_horarios_plantao("manha")["dia"] == "sábado, 26/12"
+    relogio(2026, 12, 31)  # quinta; 01/01 é sexta
+    assert consultar_horarios_plantao("tarde")["dia"] == "segunda-feira, 04/01"
+    relogio(2026, 12, 16)
+    assert consultar_horarios_plantao("manha", "Sexta")["dia"] == "sexta-feira, 18/12"
+    relogio(2026, 12, 19)
+    # Próxima sexta é 25/12: vai para a seguinte, também feriado (01/01), e depois 08/01.
+    assert consultar_horarios_plantao("manha", "Sexta")["dia"] == "sexta-feira, 08/01"
+
+
+@pytest.mark.parametrize("periodo", ["manha", "tarde"])
+@pytest.mark.parametrize("vespera, dia", [((12, 23), "quinta-feira, 24/12"), ((12, 30), "quinta-feira, 31/12")])
+def test_vesperas_tem_manha_e_tarde(relogio, periodo, vespera, dia):
+    relogio(2026, *vespera)
+    assert consultar_horarios_plantao(periodo)["dia"] == dia
+
+
+@pytest.mark.parametrize(
+    "vespera, proximo",
+    [
+        # 24/12 à noite não; 25/12 é feriado; sábado à noite é só combinando; domingo não tem.
+        ((12, 23), "segunda-feira, 28/12"),
+        # 31/12 à noite não; 01/01 é feriado; depois o mesmo fim de semana.
+        ((12, 30), "segunda-feira, 04/01"),
+    ],
+)
+def test_vesperas_a_noite_passa_para_o_proximo_dia(relogio, vespera, proximo):
+    relogio(2026, *vespera)
+    assert consultar_horarios_plantao("noite")["dia"] == proximo
+
+
+def test_dia_inativo_nao_e_oferecido(pasta_dados, relogio):
     arquivo = pasta_dados / "agenda_plantao.csv"
     linhas = arquivo.read_text(encoding="utf-8").splitlines()
-    linhas = [l.removesuffix(",sim") + ",não" if l.startswith("Domingo") else l for l in linhas]
+    linhas = [l.removesuffix(",sim") + ",não" if l.startswith("Quinta") else l for l in linhas]
     arquivo.write_text("\n".join(linhas) + "\n", encoding="utf-8")
-    dias = [p["dia_semana"] for p in consultar_horarios_plantao()["plantao"]]
-    assert "Domingo" not in dias
-    assert consultar_horarios_plantao("Domingo") == {"plantao": []}
+    relogio(2026, 12, 16)
+    assert consultar_horarios_plantao("manha")["dia"] == "sexta-feira, 18/12"
+    assert consultar_horarios_plantao("manha", "Quinta")["encontrou"] is False
+
+
+def _hora(texto):
+    """ "19h30" -> 19.5; "9h" -> 9.0."""
+    horas, _, minutos = texto.partition("h")
+    return int(horas) + int(minutos or 0) / 60
+
+
+@pytest.mark.parametrize("periodo", ferramentas.PERIODOS)
+def test_horarios_cabem_na_janela_da_planilha(periodo):
+    coluna = {"manha": "horario_manha", "tarde": "horario_tarde", "noite": "horario_noite"}[periodo]
+    for linha in ferramentas.carregar_dados()["agenda_plantao.csv"]:
+        janela = linha[coluna]
+        if "às" not in janela:
+            continue  # "Apenas combinando": a ferramenta não oferece
+        inicio, fim = (_hora(p.strip()) for p in janela.split("às"))
+        for horario in ferramentas.HORARIOS_POR_PERIODO[periodo]:
+            assert inicio <= _hora(horario) < fim, f"{horario} fora de {janela} ({linha['dia_semana']})"
+
+
+@pytest.mark.parametrize("argumentos", ["{}", '{"periodo": "madrugada"}', '{"periodo": "manha", "dia_semana": "feriado"}'])
+def test_horarios_periodo_obrigatorio_e_valido(argumentos):
+    assert set(json.loads(executar("consultar_horarios_plantao", argumentos))) == {"erro"}
 
 
 # --- executar ---------------------------------------------------------------
@@ -144,6 +304,13 @@ def test_executar_sem_argumentos(argumentos):
     assert len(json.loads(executar("consultar_regioes", argumentos))["regioes"]) == 5
 
 
+def test_nao_encontrou():
+    assert nao_encontrou(executar("consultar_regioes", '{"zona_sp": "Zona Leste"}'))
+    assert not nao_encontrou(executar("consultar_regioes", '{"zona_sp": "Zona Sul"}'))
+    assert not nao_encontrou(executar("apagar_tudo", "{}"))
+    assert not nao_encontrou("não é json")
+
+
 @pytest.mark.parametrize(
     "nome, argumentos",
     [
@@ -152,7 +319,7 @@ def test_executar_sem_argumentos(argumentos):
         ("consultar_regioes", "[1, 2]"),
         ("consultar_regioes", '{"cidade": "Osasco"}'),
         ("consultar_regioes", '{"zona_sp": 5}'),
-        ("consultar_horarios_plantao", '{"dia_semana": "feriado"}'),
+        ("consultar_horarios_plantao", '{"periodo": "manha", "dia_semana": "feriado"}'),
     ],
 )
 def test_executar_nunca_levanta_excecao(nome, argumentos):

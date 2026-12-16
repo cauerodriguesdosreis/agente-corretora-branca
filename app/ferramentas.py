@@ -12,10 +12,14 @@ derrubar o atendimento.
 
 import csv
 import json
+import re
 import unicodedata
+from datetime import date, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from typing import Any
+
+from app.guardrails import SAO_PAULO
 
 PASTA_DADOS = Path(__file__).with_name("dados")
 
@@ -28,6 +32,7 @@ COLUNAS = {
         "observacao_interna",
         "varanda",
         "vaga_de_garagem",
+        "referencia_publica",
     ),
     "documentos.csv": ("tipo_renda", "documento", "obrigatorio", "observacao"),
     "agenda_plantao.csv": (
@@ -42,16 +47,51 @@ COLUNAS = {
 
 TIPOS_RENDA = ("CLT", "Autonomo")
 DIAS_SEMANA = ("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo")
+# Como o lead fala o dia; mesma ordem de DIAS_SEMANA e de date.weekday().
+NOMES_DIAS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
+PERIODOS = ("manha", "tarde", "noite")
+_COLUNA_PERIODO = {"manha": "horario_manha", "tarde": "horario_tarde", "noite": "horario_noite"}
+# Dois horários por período, decididos aqui e não pela IA: ela oferecia
+# horário fora da janela ou de dia sem plantão. Os testes conferem que
+# cabem nas janelas da agenda_plantao.csv.
+HORARIOS_POR_PERIODO = {"manha": ("9h", "11h"), "tarde": ("14h", "16h"), "noite": ("19h", "19h30")}
+# Datas sem plantão mesmo caindo em dia ativo (dia/mês).
+FERIADOS = ((12, 25), (1, 1))
+# Vésperas de Natal e Ano Novo: a corretora atende de manhã e à tarde, não à noite.
+VESPERAS = ((12, 24), (12, 31))
+# Período que a corretora só faz combinando direto: o agente não oferece.
+_SO_COMBINANDO = "apenas combinando"
+# Três semanas: 25/12 e 01/01 caem no mesmo dia da semana, então pedir
+# esse dia logo antes do Natal pula duas semanas seguidas.
+_DIAS_DE_BUSCA = 21
 
 # "ambos" na planilha quer dizer que há unidades com e sem. Traduzido aqui
 # para a IA não ler como "todas têm" (o prompt proíbe dizer isso).
 _ALGUMAS_UNIDADES = "em algumas unidades"
+# Palavras que não ajudam a achar a região: "Avenida Giovanni Gronchi" e
+# "Av. Giovanni Gronchi" casam.
+_PALAVRAS_VAZIAS = frozenset({"av", "avenida"})
+# Termo curto demais ("a", "sp") casaria com tudo.
+_MENOR_TERMO = 3
+
+
+def agora() -> datetime:
+    """Relógio das ferramentas e da data no prompt; os testes trocam por monkeypatch.
+
+    Não é argumento das funções: a IA poderia mandar um "agora" inventado.
+    """
+    return datetime.now(SAO_PAULO)
 
 
 def _normalizar(texto: str) -> str:
     """Minúsculas e sem acento: "Sábado", "sabado" e "SÁBADO" casam."""
     sem_acento = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
     return sem_acento.strip().lower()
+
+
+def _chave_de_busca(texto: str) -> str:
+    palavras = re.sub(r"[^a-z0-9]+", " ", _normalizar(texto)).split()
+    return " ".join(p for p in palavras if p not in _PALAVRAS_VAZIAS)
 
 
 def _ler_csv(nome: str) -> list[dict[str, str]]:
@@ -89,73 +129,156 @@ def _texto_opcional(nome: str, valor: Any) -> str | None:
     return valor.strip() or None
 
 
-def consultar_regioes(zona_sp: str | None = None) -> dict[str, Any]:
-    """Regiões com lançamento ativo, opcionalmente só de uma zona de SP."""
-    zona = _texto_opcional("zona_sp", zona_sp)
-    regioes = []
-    for linha in carregar_dados()["regioes.csv"]:
-        if not _sim(linha["lancamento_ativo"]):
-            continue
-        if zona and _normalizar(linha["zona_sp"]) != _normalizar(zona):
-            continue
-        # Lista de campos permitidos, não de proibidos: observacao_interna é
-        # anotação da corretora e nunca sai, nem se a planilha ganhar coluna.
-        regioes.append(
-            {
-                "regiao": linha["regiao"],
-                "zona_sp": linha["zona_sp"],
-                "dormitorios_disponiveis": linha["dormitorios_disponiveis"],
-                "varanda": _caracteristica(linha["varanda"]),
-                "vaga_de_garagem": _caracteristica(linha["vaga_de_garagem"]),
-            }
-        )
-    return {"regioes": regioes}
+# --- regiões -------------------------------------------------------------------
+
+
+def consultar_regioes(regiao: str | None = None, zona_sp: str | None = None) -> dict[str, Any]:
+    """Regiões com lançamento ativo que casam com o que o lead falou.
+
+    regiao e zona_sp valem o mesmo: cada termo é procurado no nome da região
+    e na zona, sem acento e por trecho ("giovanni gronchi", "sul"). A IA às
+    vezes manda o bairro em zona_sp; assim funciona igual. Termo que não casa
+    com nada é ignorado se outro casou (regiao="Interlagos", zona_sp="Zona
+    Leste" ainda acha Interlagos).
+
+    Nunca devolve lista vazia: sem nada encontrado, "encontrou" é false e
+    vêm todas as regiões com lançamento, para a IA dizer onde há.
+    """
+    termos = [t for t in (_texto_opcional("regiao", regiao), _texto_opcional("zona_sp", zona_sp)) if t]
+    ativas = [linha for linha in carregar_dados()["regioes.csv"] if _sim(linha["lancamento_ativo"])]
+    if not termos:
+        return {"encontrou": True, "regioes": [_regiao_publica(l) for l in ativas]}
+
+    achadas = None
+    for termo in termos:
+        casam = [l for l in ativas if _casa(termo, l)]
+        if casam:
+            achadas = casam if achadas is None else [l for l in achadas if l in casam] or achadas
+    if not achadas:
+        return {"encontrou": False, "regioes_com_lancamento": [_regiao_publica(l) for l in ativas]}
+    return {"encontrou": True, "regioes": [_regiao_publica(l) for l in achadas]}
+
+
+def _casa(termo: str, linha: dict[str, str]) -> bool:
+    chave = _chave_de_busca(termo)
+    if len(chave) < _MENOR_TERMO:
+        return False
+    for campo in (linha["regiao"], linha["zona_sp"]):
+        valor = _chave_de_busca(campo)
+        # Nos dois sentidos: "sul" está em "zona sul", e "interlagos" está em
+        # "perto de interlagos".
+        if valor and (chave in valor or valor in chave):
+            return True
+    return False
+
+
+def _regiao_publica(linha: dict[str, str]) -> dict[str, str]:
+    # Lista de campos permitidos, não de proibidos: observacao_interna é
+    # anotação da corretora e nunca sai, nem se a planilha ganhar coluna.
+    publica = {
+        "regiao": linha["regiao"],
+        "zona_sp": linha["zona_sp"],
+        "dormitorios_disponiveis": linha["dormitorios_disponiveis"],
+        "varanda": _caracteristica(linha["varanda"]),
+        "vaga_de_garagem": _caracteristica(linha["vaga_de_garagem"]),
+    }
+    if linha["referencia_publica"]:
+        publica["referencia_publica"] = linha["referencia_publica"]
+    return publica
 
 
 def _caracteristica(valor: str) -> str:
     return _ALGUMAS_UNIDADES if _normalizar(valor) == "ambos" else valor
 
 
+# --- documentos ----------------------------------------------------------------
+
+
 def consultar_documentos(tipo_renda: str) -> dict[str, Any]:
-    """Documentos para a análise de crédito, por tipo de renda."""
+    """Documentos para a análise de crédito, por tipo de renda, já como texto pronto.
+
+    Um documento por linha, na ordem da planilha: a IA mandava a lista
+    resumida, reordenada ou com itens juntos. Observação vai na mesma linha
+    ("Extrato do FGTS, se possuir").
+    """
     bruto = _texto_opcional("tipo_renda", tipo_renda)
     tipo = next((t for t in TIPOS_RENDA if bruto and _normalizar(t) == _normalizar(bruto)), None)
     if tipo is None:
         raise ValueError(f"tipo_renda deve ser um de: {', '.join(TIPOS_RENDA)}")
-    documentos = [
-        {
-            "documento": linha["documento"],
-            "obrigatorio": _sim(linha["obrigatorio"]),
-            "observacao": linha["observacao"] or None,
-        }
+    linhas = [
+        _linha_de_documento(linha["documento"], linha["observacao"])
         for linha in carregar_dados()["documentos.csv"]
         if linha["tipo_renda"] == tipo
     ]
-    return {"tipo_renda": tipo, "documentos": documentos}
+    return {"tipo_renda": tipo, "lista": "\n".join(linhas)}
 
 
-def consultar_horarios_plantao(dia_semana: str | None = None) -> dict[str, Any]:
-    """Horários do plantão de vendas ativos, opcionalmente de um dia só."""
-    bruto = _texto_opcional("dia_semana", dia_semana)
-    dia = None
-    if bruto:
-        # "segunda-feira" e "segunda" valem o mesmo.
-        chave = _normalizar(bruto).removesuffix("-feira").removesuffix(" feira")
-        dia = next((d for d in DIAS_SEMANA if _normalizar(d) == chave), None)
-        if dia is None:
-            raise ValueError(f"dia_semana deve ser um de: {', '.join(DIAS_SEMANA)}")
-    plantao = [
-        {
-            "dia_semana": linha["dia_semana"],
-            "manha": linha["horario_manha"],
-            "tarde": linha["horario_tarde"],
-            "noite": linha["horario_noite"],
-            "local_plantao": linha["local_plantao"],
+def _linha_de_documento(documento: str, observacao: str) -> str:
+    if not observacao:
+        return documento
+    return f"{documento}, {observacao[0].lower()}{observacao[1:]}"
+
+
+# --- horários do plantão -------------------------------------------------------
+
+
+def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> dict[str, Any]:
+    """Primeiro dia com plantão no período pedido, a partir de amanhã, e dois horários.
+
+    O código escolhe o dia: a IA oferecia dia já passado, domingo ou período
+    que só funciona combinando com a corretora. Pula domingo, 25/12, 01/01,
+    a noite de 24/12 e 31/12, dia inativo e período "Apenas combinando". Com dia_semana, procura a
+    próxima vez daquele dia.
+    """
+    chave_periodo = _normalizar(_texto_opcional("periodo", periodo) or "")
+    if chave_periodo not in PERIODOS:
+        raise ValueError(f"periodo deve ser um de: {', '.join(PERIODOS)}")
+    indice_dia = _indice_do_dia(_texto_opcional("dia_semana", dia_semana))
+
+    agenda = {linha["dia_semana"]: linha for linha in carregar_dados()["agenda_plantao.csv"]}
+    amanha = agora().astimezone(SAO_PAULO).date() + timedelta(days=1)
+    for desloc in range(_DIAS_DE_BUSCA):
+        dia = amanha + timedelta(days=desloc)
+        if indice_dia is not None and dia.weekday() != indice_dia:
+            continue
+        linha = agenda.get(DIAS_SEMANA[dia.weekday()])
+        if not _tem_plantao(dia, linha, chave_periodo):
+            continue
+        return {
+            "encontrou": True,
+            "dia": f"{NOMES_DIAS[dia.weekday()]}, {dia:%d/%m}",
+            "horarios": list(HORARIOS_POR_PERIODO[chave_periodo]),
+            "locais": _locais(linha["local_plantao"]),
         }
-        for linha in carregar_dados()["agenda_plantao.csv"]
-        if _sim(linha["ativo"]) and (dia is None or linha["dia_semana"] == dia)
-    ]
-    return {"plantao": plantao}
+    return {"encontrou": False, "motivo": "sem plantão nesse dia e período; só combinando com a Corretora Branca"}
+
+
+def _indice_do_dia(bruto: str | None) -> int | None:
+    if not bruto:
+        return None
+    # "segunda-feira" e "segunda" valem o mesmo.
+    chave = _normalizar(bruto).removesuffix("-feira").removesuffix(" feira")
+    indice = next((i for i, d in enumerate(DIAS_SEMANA) if _normalizar(d) == chave), None)
+    if indice is None:
+        raise ValueError(f"dia_semana deve ser um de: {', '.join(DIAS_SEMANA)}")
+    return indice
+
+
+def _tem_plantao(dia: date, linha: dict[str, str] | None, periodo: str) -> bool:
+    if linha is None or not _sim(linha["ativo"]):
+        return False
+    # Domingo fica fora mesmo se a planilha mudar: a corretora não faz plantão.
+    if dia.weekday() == 6 or (dia.month, dia.day) in FERIADOS:
+        return False
+    if periodo == "noite" and (dia.month, dia.day) in VESPERAS:
+        return False
+    janela = linha[_COLUNA_PERIODO[periodo]]
+    return bool(janela) and _SO_COMBINANDO not in _normalizar(janela)
+
+
+def _locais(texto: str) -> list[str]:
+    """ "Guarapiranga, Guido Caloi e Interlagos" -> ["Guarapiranga", "Guido Caloi", "Interlagos"]."""
+    return [p.strip() for p in re.split(r",|\s+e\s+", texto) if p.strip()]
 
 
 _FUNCOES = {
@@ -172,17 +295,23 @@ FERRAMENTAS: list[dict[str, Any]] = [
         "function": {
             "name": "consultar_regioes",
             "description": (
-                "Lista as regiões de São Paulo com lançamento ativo da Corretora Branca: zona, "
-                "dormitórios disponíveis e se há varanda e vaga de garagem. Use antes de falar "
-                "de qualquer região. 'em algumas unidades' quer dizer que nem todas têm."
+                "Procura as regiões de São Paulo com lançamento ativo da Corretora Branca: zona, "
+                "dormitórios, varanda, vaga e uma referência de localização quando houver. Use "
+                "sempre que o lead falar de bairro, região, avenida ou zona. 'encontrou': false "
+                "quer dizer que não há lançamento ali; aí 'regioes_com_lancamento' traz onde há. "
+                "'em algumas unidades' quer dizer que nem todas têm."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "regiao": {
+                        "type": "string",
+                        "description": "Bairro, avenida ou região que o lead citou, como ele escreveu. Ex.: Interlagos.",
+                    },
                     "zona_sp": {
                         "type": "string",
-                        "description": "Zona de São Paulo para filtrar, ex.: Zona Sul. Omita para listar todas.",
-                    }
+                        "description": "Zona de São Paulo que o lead citou. Ex.: Zona Sul.",
+                    },
                 },
                 "required": [],
             },
@@ -193,8 +322,8 @@ FERRAMENTAS: list[dict[str, Any]] = [
         "function": {
             "name": "consultar_documentos",
             "description": (
-                "Lista os documentos para a análise de crédito conforme o tipo de renda do "
-                "cliente. Use antes de dizer quais documentos ele precisa."
+                "Devolve em 'lista' os documentos para a análise de crédito conforme o tipo de "
+                "renda, um por linha, prontos para mandar ao lead sem mudar nada."
             ),
             "parameters": {
                 "type": "object",
@@ -214,19 +343,24 @@ FERRAMENTAS: list[dict[str, Any]] = [
         "function": {
             "name": "consultar_horarios_plantao",
             "description": (
-                "Lista os horários e o local do plantão de vendas para visita, por dia da "
-                "semana. Use antes de falar de horário de visita."
+                "Escolhe o próximo dia com plantão de vendas no período pedido e devolve o dia, "
+                "dois horários e os locais. Use quando o lead quer visitar e já disse o período."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "periodo": {
+                        "type": "string",
+                        "enum": list(PERIODOS),
+                        "description": "Período que o lead prefere.",
+                    },
                     "dia_semana": {
                         "type": "string",
                         "enum": list(DIAS_SEMANA),
-                        "description": "Dia da semana para filtrar. Omita para listar a semana toda.",
-                    }
+                        "description": "Só se o lead pediu um dia da semana. Omita para o próximo dia disponível.",
+                    },
                 },
-                "required": [],
+                "required": ["periodo"],
             },
         },
     },
@@ -257,6 +391,15 @@ def executar(nome: str, argumentos_json: str | None) -> str:
         return _json({"erro": f"argumentos inválidos para {nome}"})
     except ValueError as erro:
         return _json({"erro": str(erro)})
+
+
+def nao_encontrou(resultado_json: str) -> bool:
+    """O resultado de executar() diz "encontrou": false."""
+    try:
+        resultado = json.loads(resultado_json)
+    except ValueError:
+        return False
+    return isinstance(resultado, dict) and resultado.get("encontrou") is False
 
 
 def _json(valor: dict[str, Any]) -> str:

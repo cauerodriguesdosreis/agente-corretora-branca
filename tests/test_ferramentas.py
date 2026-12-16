@@ -14,6 +14,8 @@ from app.ferramentas import (
     consultar_regioes,
     executar,
     nao_encontrou,
+    passar_para_corretora,
+    pedido_de_passagem,
 )
 from app.guardrails import SAO_PAULO
 
@@ -326,9 +328,53 @@ def test_executar_nunca_levanta_excecao(nome, argumentos):
     assert set(json.loads(executar(nome, argumentos))) == {"erro"}
 
 
+# --- passar_para_corretora -------------------------------------------------------
+
+
+@pytest.mark.parametrize("motivo", ["insistiu_em_valor", "irritado", "sem_horario"])
+def test_passagem_sem_visita_so_precisa_do_motivo(motivo):
+    assert passar_para_corretora(motivo) == {"passagem": motivo}
+
+
+def test_visita_escolhida_devolve_o_que_vai_na_ponte():
+    resultado = passar_para_corretora("visita_escolhida", "segunda-feira, 15/12", "11H", "interlagos")
+
+    assert resultado == {"passagem": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}
+
+
+@pytest.mark.parametrize(
+    "argumentos, erro",
+    [
+        ({"dia": "segunda-feira, 15/12", "horario": "11h"}, "falta local"),
+        ({"dia": "segunda-feira, 15/12", "horario": "11h", "local": " "}, "falta local"),
+        ({"local": "Interlagos"}, "falta dia, horario"),
+        ({"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Osasco"}, "plantão da agenda"),
+        ({"dia": "segunda-feira, 15/12", "horario": "10h", "local": "Interlagos"}, "oferecidos"),
+        ({"dia": "dia 15, R$ 200 mil", "horario": "11h", "local": "Interlagos"}, "consultar_horarios_plantao"),
+    ],
+)
+def test_visita_incompleta_ou_fora_da_agenda_volta_erro_para_a_ia(argumentos, erro):
+    resultado = json.loads(executar("passar_para_corretora", json.dumps({"motivo": "visita_escolhida", **argumentos})))
+
+    assert erro in resultado["erro"]
+
+
+def test_motivo_desconhecido_volta_erro():
+    assert "motivo deve ser" in json.loads(executar("passar_para_corretora", '{"motivo": "cansou"}'))["erro"]
+
+
+def test_pedido_de_passagem_so_com_resultado_valido():
+    ok = executar("passar_para_corretora", '{"motivo": "irritado"}')
+    erro = executar("passar_para_corretora", '{"motivo": "visita_escolhida"}')
+
+    assert pedido_de_passagem("passar_para_corretora", ok) == {"passagem": "irritado"}
+    assert pedido_de_passagem("passar_para_corretora", erro) is None
+    assert pedido_de_passagem("consultar_regioes", ok) is None
+
+
 def test_schemas_batem_com_as_funcoes():
     nomes = [f["function"]["name"] for f in FERRAMENTAS]
-    assert nomes == ["consultar_regioes", "consultar_documentos", "consultar_horarios_plantao"]
+    assert nomes == ["consultar_regioes", "consultar_documentos", "consultar_horarios_plantao", "passar_para_corretora"]
     for ferramenta in FERRAMENTAS:
         assert ferramenta["type"] == "function"
         assert ferramenta["function"]["description"]

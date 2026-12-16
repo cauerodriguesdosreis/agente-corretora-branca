@@ -1,4 +1,5 @@
-"""Ferramentas que a IA pode chamar: consultas às planilhas da corretora (app/dados/).
+"""Ferramentas que a IA pode chamar: consultas às planilhas da corretora (app/dados/)
+e o pedido de passagem para a corretora.
 
 Funções puras, sem rede nem banco: leem os CSVs carregados na subida e
 devolvem só o que pode chegar ao lead. A IA não inventa região, documento
@@ -281,10 +282,75 @@ def _locais(texto: str) -> list[str]:
     return [p.strip() for p in re.split(r",|\s+e\s+", texto) if p.strip()]
 
 
+# --- passagem para a corretora --------------------------------------------------
+
+# Motivos que só a IA percebe; os outros (nome sujo, pedido de humano...) o
+# código pega antes dela, em guardrails.check_inbound.
+MOTIVOS_PASSAGEM = ("visita_escolhida", "insistiu_em_valor", "irritado", "sem_horario")
+VISITA = "visita_escolhida"
+HORARIOS_OFERECIDOS = tuple(h for horarios in HORARIOS_POR_PERIODO.values() for h in horarios)
+# "segunda-feira, 15/12", como consultar_horarios_plantao devolve, ou só "segunda".
+_DIA = re.compile(rf"({'|'.join(map(re.escape, NOMES_DIAS))}|{'|'.join(map(re.escape, DIAS_SEMANA))})(, \d{{2}}/\d{{2}})?")
+
+
+def passar_para_corretora(
+    motivo: str, dia: str | None = None, horario: str | None = None, local: str | None = None
+) -> dict[str, Any]:
+    """Confere o pedido de passagem; quem passa a conversa e manda a ponte é o agente.
+
+    Na visita, dia, horário e local vão para a mensagem-ponte que o lead lê,
+    por isso só passam se vierem da agenda: horário oferecido, local da lista
+    do plantão e dia no formato de consultar_horarios_plantao. Faltando ou
+    fora disso, o erro volta para a IA perguntar ao lead.
+    """
+    chave = _normalizar(_texto_opcional("motivo", motivo) or "")
+    if chave not in MOTIVOS_PASSAGEM:
+        raise ValueError(f"motivo deve ser um de: {', '.join(MOTIVOS_PASSAGEM)}")
+    if chave != VISITA:
+        return {"passagem": chave}
+
+    valores = {
+        "dia": _texto_opcional("dia", dia),
+        "horario": _texto_opcional("horario", horario),
+        "local": _texto_opcional("local", local),
+    }
+    faltando = [nome for nome, valor in valores.items() if not valor]
+    if faltando:
+        raise ValueError(f"para visita_escolhida falta {', '.join(faltando)}: pergunte ao lead antes de chamar de novo")
+
+    dia_ok = valores["dia"]
+    if not _DIA.fullmatch(_normalizar(dia_ok)) and not _DIA.fullmatch(dia_ok.lower()):
+        raise ValueError("dia deve vir de consultar_horarios_plantao, ex.: segunda-feira, 15/12")
+    horario_ok = next((h for h in HORARIOS_OFERECIDOS if _normalizar(h) == _normalizar(valores["horario"])), None)
+    if horario_ok is None:
+        raise ValueError(f"horario deve ser um dos oferecidos: {', '.join(HORARIOS_OFERECIDOS)}")
+    locais = _todos_os_locais()
+    local_ok = next((l for l in locais if _chave_de_busca(l) == _chave_de_busca(valores["local"])), None)
+    if local_ok is None:
+        raise ValueError(f"local deve ser um plantão da agenda: {', '.join(locais)}")
+    return {"passagem": VISITA, "dia": dia_ok, "horario": horario_ok, "local": local_ok}
+
+
+def _todos_os_locais() -> list[str]:
+    locais: list[str] = []
+    for linha in carregar_dados()["agenda_plantao.csv"]:
+        locais.extend(l for l in _locais(linha["local_plantao"]) if l not in locais)
+    return locais
+
+
+def pedido_de_passagem(nome: str, resultado_json: str) -> dict[str, str] | None:
+    """O pedido de passagem já conferido, se a chamada foi passar_para_corretora sem erro."""
+    if nome != "passar_para_corretora":
+        return None
+    resultado = json.loads(resultado_json)
+    return resultado if "passagem" in resultado else None
+
+
 _FUNCOES = {
     "consultar_regioes": consultar_regioes,
     "consultar_documentos": consultar_documentos,
     "consultar_horarios_plantao": consultar_horarios_plantao,
+    "passar_para_corretora": passar_para_corretora,
 }
 
 NOMES = frozenset(_FUNCOES)
@@ -361,6 +427,39 @@ FERRAMENTAS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["periodo"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "passar_para_corretora",
+            "description": (
+                "Passa a conversa para a Corretora Branca e encerra a sua vez: o sistema manda ao "
+                "lead a mensagem de passagem, então não escreva nada junto. Motivos: "
+                "visita_escolhida (o lead já escolheu horário e local; dia, horario e local são "
+                "obrigatórios e vêm de consultar_horarios_plantao), insistiu_em_valor (terceira "
+                "pergunta de valor), irritado (o lead se irritou) e sem_horario (nenhum horário "
+                "serviu). Se voltar erro, pergunte ao lead o que falta."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "motivo": {"type": "string", "enum": list(MOTIVOS_PASSAGEM)},
+                    "dia": {
+                        "type": "string",
+                        "description": "Só na visita: o dia como veio de consultar_horarios_plantao. Ex.: segunda-feira, 15/12.",
+                    },
+                    "horario": {
+                        "type": "string",
+                        "description": "Só na visita: o horário que o lead escolheu, como foi oferecido. Ex.: 11h.",
+                    },
+                    "local": {
+                        "type": "string",
+                        "description": "Só na visita: o plantão que o lead escolheu. Ex.: Interlagos.",
+                    },
+                },
+                "required": ["motivo"],
             },
         },
     },

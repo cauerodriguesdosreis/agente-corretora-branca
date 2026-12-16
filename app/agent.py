@@ -9,6 +9,7 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
 2. IA com o prompt de sistema, o histórico e as mensagens novas, podendo
    consultar as ferramentas (app/ferramentas.py) por até MAX_RODADAS_FERRAMENTAS
    rodadas; na seguinte, tool_choice "none" obriga a responder em texto.
+   passar_para_corretora válida encerra o turno: vai a ponte do motivo.
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
    resposta final da IA ou a ponte fixa.
@@ -103,7 +104,9 @@ def respond(
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
-    rascunho, nomes, rodadas = _conversar(cliente, _montar_chat(messages, history or (), limite))
+    rascunho, nomes, rodadas, passagem = _conversar(cliente, _montar_chat(messages, history or (), limite))
+    if passagem is not None:
+        return _passagem_pedida_pela_ia(passagem, history or (), ferramentas=nomes, rodadas=rodadas)
     rascunho = normalizar_saida(rascunho)
 
     verificacao = check_outbound(rascunho)
@@ -135,6 +138,23 @@ def _passagem(
     return Turno(text="\n\n".join(baloes), handoff=motivo, baloes=baloes, detalhe=detalhe, **extras)
 
 
+def _passagem_pedida_pela_ia(
+    pedido: dict[str, str], history: Sequence[MensagemDaConversa], **extras: Any
+) -> Turno:
+    """Passagem pela ferramenta. Dia, horário e local já vêm conferidos com a agenda.
+
+    Ainda assim a ponte preenchida passa pelo check_outbound, porque leva
+    texto que veio da IA; bloqueada, vai a ponte do rascunho bloqueado.
+    """
+    motivo = HandoffReason(pedido["passagem"])
+    detalhe = {k: pedido[k] for k in ("dia", "horario", "local")} if motivo is HandoffReason.VISIT_CHOSEN else None
+    turno = _passagem(motivo, history, detalhe, **extras)
+    verificacao = check_outbound(turno.text)
+    if not verificacao.allowed:
+        return _passagem(HandoffReason.BLOCKED_DRAFT, history, rule=verificacao.rule, **extras)
+    return turno
+
+
 def normalizar_saida(texto: str) -> str:
     """Troca hífens e espaços especiais pelos comuns e tira espaço no fim das linhas."""
     return _ESPACO_NO_FIM_DA_LINHA.sub("", texto.translate(_TROCAS)).strip()
@@ -149,16 +169,21 @@ def primeiro_contato(history: Sequence[MensagemDaConversa]) -> bool:
     return not any(m.autor in ("agente", "corretora") for m in history)
 
 
-def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> tuple[str, list[str], int]:
+def _conversar(
+    cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]
+) -> tuple[str, list[str], int, dict[str, str] | None]:
     """Chama a IA, executa as ferramentas que ela pedir e devolve o texto final.
 
-    Devolve (texto, nomes das ferramentas chamadas, rodadas de ferramentas).
+    Devolve (texto, nomes das ferramentas chamadas, rodadas de ferramentas,
+    pedido de passagem). Uma chamada válida de passar_para_corretora encerra
+    o turno ali: a IA não é chamada de novo e quem fala com o lead é a ponte.
     LimiteDoProvedor e RespostaIncompleta sobem sem tratamento, como antes:
     quem chama (app/atendimento.py) registra e não responde.
     """
     nomes: list[str] = []
     rodadas = 0
-    while True:
+    passagem = None
+    while passagem is None:
         escolha = "auto" if rodadas < MAX_RODADAS_FERRAMENTAS else "none"
         # As ferramentas vão mesmo com "none": há provedor que recusa mensagens
         # role "tool" num pedido sem tools.
@@ -181,10 +206,11 @@ def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> tu
                 rotulo += ":vazio"
             nomes.append(rotulo)
             chat.append({"role": "tool", "tool_call_id": chamada.id, "content": resultado})
+            passagem = passagem or ferramentas.pedido_de_passagem(nome, resultado)
     if rodadas:
         # Só nomes e contagem: argumentos e resultados podem trazer dados do lead.
         print(f"Ferramentas: rodadas={rodadas} chamadas={','.join(nomes)}")
-    return mensagem.content or "", nomes, rodadas
+    return ("" if passagem else mensagem.content or ""), nomes, rodadas, passagem
 
 
 def _mensagem_assistant(conteudo: str | None, chamadas: Sequence[Any]) -> dict[str, Any]:

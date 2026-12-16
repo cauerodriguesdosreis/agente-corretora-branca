@@ -324,6 +324,28 @@ async def test_rascunho_bloqueado_nao_e_enviado_e_vai_a_ponte(banco, envio, aten
     assert "230" not in log
 
 
+class IAQuePassaAVisita(IAFalsa):
+    def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+        self.chamadas.append(list(mensagens))
+        argumentos = '{"motivo": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}'
+        chamada = SimpleNamespace(id="1", type="function", function=SimpleNamespace(name="passar_para_corretora", arguments=argumentos))
+        return SimpleNamespace(content=None, tool_calls=[chamada])
+
+
+async def test_visita_escolhida_grava_o_detalhe_e_manda_a_ponte(banco, envio, capsys):
+    banco.gravar_do_lead("Oi")
+    banco.registrar_envio(LEAD, "wamid.antes", "Fica melhor no plantão de Campo Limpo ou no de Interlagos?")
+    ia = IAQuePassaAVisita()
+
+    await processar(banco.gravar_do_lead("no de Interlagos"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    detalhe = {"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}
+    assert len(ia.chamadas) == 1
+    assert banco.passagens == [(LEAD, "visita_escolhida", detalhe)]
+    assert [texto for _, texto in envio.enviados] == ponte(HandoffReason.VISIT_CHOSEN, detalhe)
+    assert "Interlagos" not in capsys.readouterr().out
+
+
 async def test_ponte_sai_uma_vez_por_passagem(banco, ia, envio, atender):
     await atender(banco.gravar_do_lead("Sou aposentado"))
     # Depois da passagem a conversa é da corretora: outro gatilho não manda outra ponte.

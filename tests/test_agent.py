@@ -335,6 +335,46 @@ def test_so_o_texto_final_passa_pelo_check_outbound():
     assert turno.ferramentas == ["consultar_regioes"]
 
 
+VISITA = '{"motivo": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}'
+
+
+def test_passagem_valida_encerra_o_turno_sem_chamar_a_ia_de_novo():
+    ia = IAFalsa(pede(("1", "passar_para_corretora", VISITA), conteudo="Vou passar pra ela!"), "não deveria sair")
+
+    turno = respond(["no de Interlagos"], history=JA_CONVERSANDO, llm=ia)
+
+    assert len(ia.chamadas) == 1
+    assert turno.handoff is HandoffReason.VISIT_CHOSEN
+    assert turno.detalhe == {"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}
+    assert turno.baloes == [
+        "Maravilha! Anotei aqui: segunda-feira, 15/12, às 11h, no plantão de Interlagos 😊",
+        "Vou passar pra Corretora Branca, e ela confirma com você por aqui.",
+    ]
+    assert turno.ferramentas == ["passar_para_corretora"]
+
+
+def test_passagem_sem_visita_manda_a_ponte_do_motivo():
+    ia = IAFalsa(pede(("1", "passar_para_corretora", '{"motivo": "insistiu_em_valor"}')))
+
+    turno = respond(["mas quanto é???"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is HandoffReason.INSISTED_ON_PRICE
+    assert turno.detalhe is None
+    assert turno.baloes == ponte(HandoffReason.INSISTED_ON_PRICE)
+
+
+def test_visita_sem_local_volta_erro_e_a_ia_pergunta():
+    sem_local = '{"motivo": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h"}'
+    ia = IAFalsa(pede(("1", "passar_para_corretora", sem_local)), "Qual plantão fica melhor pra você?")
+
+    turno = respond(["pode ser às 11h"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is None
+    assert turno.baloes == ["Qual plantão fica melhor pra você?"]
+    resultado = json.loads(ia.chamadas[1][-1]["content"])
+    assert "falta local" in resultado["erro"]
+
+
 @pytest.mark.parametrize("erro", ["limite", "incompleta"])
 def test_erros_do_provedor_no_meio_do_loop_sobem_iguais(erro):
     from app.llm import LimiteDoProvedor, RespostaIncompleta

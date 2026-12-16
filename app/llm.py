@@ -8,7 +8,7 @@ Variáveis de ambiente (lidas por ler_configuracao):
   parte antes de /chat/completions.
 - LLM_API_KEY: chave do provedor.
 - LLM_MODEL: nome do modelo (ou do deployment) que vai no campo "model".
-- LLM_MAX_HISTORY_MESSAGES (opcional, padrão 10): quantas mensagens
+- LLM_MAX_HISTORY_MESSAGES (opcional, padrão 30): quantas mensagens
   anteriores da conversa vão para a IA.
 - LLM_REASONING_EFFORT (opcional): vai como reasoning_effort, para modelos
   que raciocinam antes de responder (ex.: "medium" no gpt-oss do Groq). Vazio,
@@ -42,9 +42,11 @@ VARIAVEIS = ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
 VARIAVEL_HISTORICO = "LLM_MAX_HISTORY_MESSAGES"
 VARIAVEL_RACIOCINIO = "LLM_REASONING_EFFORT"
 # Planos grátis limitam a entrada por requisição (8000 tokens em alguns). O
-# prompt de sistema vai sempre; o que cresce com a conversa é o histórico, e
-# 10 mensagens curtas de WhatsApp cabem com folga ao lado dele.
-HISTORICO_PADRAO = 10
+# prompt de sistema vai sempre; o que cresce com a conversa é o histórico.
+# 30 mensagens curtas de WhatsApp cobrem a qualificação inteira (com 10, a IA
+# esquecia o que o lead disse no começo) e ainda cabem ao lado dele. Se um
+# plano recusar, vira LimiteDoProvedor e o valor baixa pela variável.
+HISTORICO_PADRAO = 30
 
 # Códigos que os provedores compatíveis com a OpenAI usam para "a entrada
 # passou do limite do modelo ou do plano".
@@ -98,7 +100,7 @@ class ConfiguracaoLLM:
 
 
 def ler_limite_historico(ambiente: Mapping[str, str] | None = None) -> int:
-    """LLM_MAX_HISTORY_MESSAGES, ou 10 se ausente. Valor inválido derruba a subida."""
+    """LLM_MAX_HISTORY_MESSAGES, ou 30 se ausente. Valor inválido derruba a subida."""
     ambiente = os.environ if ambiente is None else ambiente
     bruto = (ambiente.get(VARIAVEL_HISTORICO) or "").strip()
     if not bruto:

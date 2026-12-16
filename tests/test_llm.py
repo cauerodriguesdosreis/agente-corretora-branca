@@ -153,7 +153,7 @@ def test_reasoning_effort_e_opcional():
 
 
 def test_limite_do_historico():
-    assert ler_limite_historico({}) == HISTORICO_PADRAO == 10
+    assert ler_limite_historico({}) == HISTORICO_PADRAO == 30
     assert ler_limite_historico({"LLM_MAX_HISTORY_MESSAGES": " 4 "}) == 4
     assert ler_configuracao({**AMBIENTE, "LLM_MAX_HISTORY_MESSAGES": "6"}).max_historico == 6
 

@@ -96,10 +96,10 @@ def test_chat_tem_prompt_historico_e_mensagens_novas():
     ]
 
 
-def test_historico_leva_so_as_ultimas_10_mensagens_por_padrao(monkeypatch):
+def test_historico_leva_so_as_ultimas_30_mensagens_por_padrao(monkeypatch):
     monkeypatch.delenv("LLM_MAX_HISTORY_MESSAGES", raising=False)
     ia = IAFalsa()
-    historico = [Registro("lead", f"mensagem {i}") for i in range(30)]
+    historico = [Registro("lead", f"mensagem {i}") for i in range(50)]
 
     respond(["Oi"], history=historico, llm=ia)
 
@@ -107,7 +107,7 @@ def test_historico_leva_so_as_ultimas_10_mensagens_por_padrao(monkeypatch):
     # Prompt de sistema sempre primeiro, mensagem nova sempre por último.
     assert chat[0] == {"role": "system", "content": mensagem_de_sistema()}
     assert chat[-1] == {"role": "user", "content": "Oi"}
-    assert [m["content"] for m in chat[1:-1]] == [f"mensagem {i}" for i in range(20, 30)]
+    assert [m["content"] for m in chat[1:-1]] == [f"mensagem {i}" for i in range(20, 50)]
 
 
 def test_limite_do_historico_vem_de_llm_max_history_messages(monkeypatch):

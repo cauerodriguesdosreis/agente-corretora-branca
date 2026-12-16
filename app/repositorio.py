@@ -219,16 +219,29 @@ def ultimas_mensagens(conexao: psycopg.Connection, telefone: str, limite: int) -
     return [Registro(*linha) for linha in linhas]
 
 
-def passar_para_corretora(conexao: psycopg.Connection, telefone: str) -> None:
-    # Mesmo efeito do eco: o agente fica em silêncio nessa conversa até ser
-    # reativado. O WHERE mantém atualizado_em na hora em que ela assumiu.
-    conexao.execute(
+def passar_para_corretora(
+    conexao: psycopg.Connection,
+    telefone: str,
+    motivo: str,
+    detalhe: dict | None = None,
+) -> bool:
+    """Passa a conversa para a corretora e grava o motivo; True se ela estava com o agente.
+
+    Mesmo efeito do eco: o agente fica em silêncio nessa conversa até ser
+    reativado. O WHERE mantém atualizado_em e o motivo da primeira passagem,
+    e o False diz a quem chama que a corretora já tinha assumido: aí não sai
+    mensagem-ponte nem alerta de novo.
+    """
+    cursor = conexao.execute(
         """
-        UPDATE conversas SET estado = 'corretora', atualizado_em = now()
+        UPDATE conversas
+        SET estado = 'corretora', atualizado_em = now(),
+            motivo_passagem = %s, detalhe_passagem = %s
         WHERE telefone = %s AND estado <> 'corretora'
         """,
-        (telefone,),
+        (motivo, Jsonb(detalhe) if detalhe is not None else None, telefone),
     )
+    return cursor.rowcount > 0
 
 
 def registrar_envio(conexao: psycopg.Connection, telefone: str, wamid: str, texto: str) -> None:

@@ -46,6 +46,7 @@ class BancoFalso:
     def __init__(self):
         self.linhas: list[Linha] = []
         self.estados: dict[str, str] = {}
+        self.passagens: list[tuple] = []
         self.relogio = DE_DIA
 
     def executar(self, funcao, *args):
@@ -66,8 +67,12 @@ class BancoFalso:
         da_conversa = [l for l in self.linhas if l.telefone == telefone][-limite:]
         return [Registro(l.autor, l.tipo, l.texto, l.wamid) for l in da_conversa]
 
-    def passar_para_corretora(self, telefone):
+    def passar_para_corretora(self, telefone, motivo, detalhe):
+        if self.estados.get(telefone) == "corretora":
+            return False
         self.estados[telefone] = "corretora"
+        self.passagens.append((telefone, motivo, detalhe))
+        return True
 
     def registrar_envio(self, telefone, wamid, texto):
         self.linhas.append(Linha(telefone, wamid, "agente", "text", texto, self.relogio))
@@ -276,6 +281,7 @@ async def test_handoff_nao_chama_a_ia_nem_envia(banco, ia, envio, atender, capsy
     assert ia.chamadas == []
     assert envio.enviados == []
     assert banco.estados[LEAD] == "corretora"
+    assert banco.passagens == [(LEAD, "name_restriction", None)]
     log = capsys.readouterr().out
     assert f"Passagem para a corretora: name_restriction {NUMERO_MASCARADO}" in log
     assert "sujo" not in log

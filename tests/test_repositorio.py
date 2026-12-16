@@ -234,12 +234,43 @@ def test_ultimas_mensagens_em_ordem_e_com_limite(conexao, exemplo):
     ]
 
 
+def motivo_gravado(conexao):
+    return conexao.execute(
+        "SELECT motivo_passagem, detalhe_passagem FROM conversas WHERE telefone = %s", (TELEFONE,)
+    ).fetchone()
+
+
 def test_passar_para_corretora(conexao, exemplo):
     salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
 
-    passar_para_corretora(conexao, TELEFONE)
+    assert passar_para_corretora(conexao, TELEFONE, "special_case") is True
 
     assert estado_da_conversa(conexao, TELEFONE) == "corretora"
+    assert motivo_gravado(conexao) == ("special_case", None)
+
+
+def test_passagem_grava_o_detalhe_da_visita(conexao, exemplo):
+    salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
+    detalhe = {"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}
+
+    passar_para_corretora(conexao, TELEFONE, "visita_escolhida", detalhe)
+
+    assert motivo_gravado(conexao) == ("visita_escolhida", detalhe)
+
+
+def test_segunda_passagem_nao_troca_o_motivo(conexao, exemplo):
+    salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
+    passar_para_corretora(conexao, TELEFONE, "special_case")
+
+    assert passar_para_corretora(conexao, TELEFONE, "irritado") is False
+
+    assert motivo_gravado(conexao) == ("special_case", None)
+
+
+def test_schema_aplica_de_novo_sem_erro(conexao):
+    # As colunas novas vêm por ALTER TABLE ... IF NOT EXISTS: rodar o
+    # script num banco que já as tem (o Neon depois do deploy) não falha.
+    aplicar_schema(conexao)
 
 
 def test_envio_do_agente_nao_muda_o_estado_e_nao_duplica(conexao, exemplo):

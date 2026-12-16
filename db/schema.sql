@@ -46,3 +46,11 @@ CREATE TABLE IF NOT EXISTS conversas (
     estado        TEXT NOT NULL CHECK (estado IN ('agente', 'corretora')),
     atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Por que o agente passou a conversa para a corretora (ADR 0005). Ficam
+-- vazias quando quem assumiu foi ela mesma, pelo app (eco).
+-- motivo_passagem: valor de HandoffReason (app/guardrails.py), ex.: special_case.
+-- detalhe_passagem: o que acompanha o motivo; na visita, {"dia", "horario", "local"}.
+-- ADD COLUMN IF NOT EXISTS: o banco do Neon já tem a tabela sem elas.
+ALTER TABLE conversas ADD COLUMN IF NOT EXISTS motivo_passagem TEXT;
+ALTER TABLE conversas ADD COLUMN IF NOT EXISTS detalhe_passagem JSONB;

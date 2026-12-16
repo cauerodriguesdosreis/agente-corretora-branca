@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,11 +87,14 @@ class IAFalsa:
         self.ao_responder = ao_responder
         self.chamadas = []
 
-    def completar(self, mensagens):
-        self.chamadas.append(mensagens)
+    def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+        self.chamadas.append(list(mensagens))
         if self.ao_responder:
             self.ao_responder()
-        return self.resposta
+        return SimpleNamespace(content=self.resposta, tool_calls=None)
+
+    def completar(self, mensagens):
+        return self.chamar(mensagens).content
 
 
 class EnvioFalso:
@@ -343,7 +347,7 @@ async def test_resposta_incompleta_da_ia_nao_e_enviada(banco, envio, capsys):
     from app.llm import RespostaIncompleta
 
     class IACortada:
-        def completar(self, mensagens):
+        def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
             raise RespostaIncompleta("length")
 
     await processar(banco.gravar_do_lead("Oi"), espera=0, llm=IACortada(), enviar=envio, agora=lambda: DE_DIA)
@@ -357,7 +361,7 @@ async def test_limite_do_provedor_vai_para_o_log_e_nao_responde(banco, envio, ca
     from app.llm import LimiteDoProvedor
 
     class IANoLimite:
-        def completar(self, mensagens):
+        def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
             raise LimiteDoProvedor(motivo, status, len(mensagens))
 
     await processar(

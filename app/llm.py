@@ -73,6 +73,15 @@ class ClienteLLM(Protocol):
         """Recebe as mensagens no formato do chat (role/content) e devolve o texto."""
         ...
 
+    def chamar(
+        self,
+        mensagens: Sequence[dict[str, Any]],
+        ferramentas: Sequence[dict[str, Any]] | None = None,
+        escolha_ferramenta: str | dict[str, Any] | None = None,
+    ) -> Any:
+        """Uma chamada com ferramentas; devolve a message (content e tool_calls)."""
+        ...
+
 
 @dataclass(frozen=True)
 class ConfiguracaoLLM:

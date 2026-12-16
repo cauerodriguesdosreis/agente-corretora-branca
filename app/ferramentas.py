@@ -164,6 +164,8 @@ _FUNCOES = {
     "consultar_horarios_plantao": consultar_horarios_plantao,
 }
 
+NOMES = frozenset(_FUNCOES)
+
 FERRAMENTAS: list[dict[str, Any]] = [
     {
         "type": "function",

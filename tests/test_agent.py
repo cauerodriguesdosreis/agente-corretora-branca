@@ -1,22 +1,52 @@
 """Agente com um cliente de IA falso: o que vai para a IA e o que volta dela."""
 
+import json
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 
-from app.agent import PREFIXO_CORRETORA, descrever, respond, separar_baloes
+from app.agent import MAX_RODADAS_FERRAMENTAS, PREFIXO_CORRETORA, descrever, respond, separar_baloes
+from app.ferramentas import FERRAMENTAS
 from app.guardrails import HandoffReason
 from app.prompts import prompt_do_sistema
 
 
+def texto(conteudo):
+    """Uma message do SDK só com texto."""
+    return SimpleNamespace(content=conteudo, tool_calls=None)
+
+
+def pede(*chamadas, conteudo=None):
+    """Uma message do SDK pedindo ferramentas: chamadas são (id, nome, argumentos)."""
+    return SimpleNamespace(
+        content=conteudo,
+        tool_calls=[
+            SimpleNamespace(id=id_, type="function", function=SimpleNamespace(name=nome, arguments=argumentos))
+            for id_, nome, argumentos in chamadas
+        ],
+        # Campo extra do SDK, que não pode voltar para o provedor.
+        refusal=None,
+    )
+
+
 class IAFalsa:
-    def __init__(self, resposta="Oie! Tudo bem? 😊"):
-        self.resposta = resposta
+    """Devolve as respostas em ordem; a última se repete."""
+
+    def __init__(self, *respostas):
+        self.respostas = [texto(r) if isinstance(r, str) else r for r in (respostas or ("Oie! Tudo bem? 😊",))]
         self.chamadas = []
+        self.escolhas = []
+
+    def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+        # Cópia: o agente acrescenta mensagens à mesma lista entre as rodadas.
+        self.chamadas.append([dict(m) for m in mensagens])
+        self.escolhas.append(escolha_ferramenta)
+        assert ferramentas == FERRAMENTAS
+        return self.respostas[min(len(self.chamadas), len(self.respostas)) - 1]
 
     def completar(self, mensagens):
-        self.chamadas.append(mensagens)
-        return self.resposta
+        return self.chamar(mensagens).content
 
 
 @dataclass(frozen=True)
@@ -127,3 +157,145 @@ def test_mais_de_tres_baloes_junta_o_excedente_no_terceiro():
 
 def test_quebra_de_linha_simples_fica_no_mesmo_balao():
     assert separar_baloes("Oie!\nTudo bem?") == ["Oie!\nTudo bem?"]
+
+
+# --- Ferramentas -------------------------------------------------------------
+
+
+def test_sem_tool_call_responde_em_uma_chamada(capsys):
+    ia = IAFalsa("Oie!")
+
+    turno = respond(["Oi"], llm=ia)
+
+    assert turno.text == "Oie!"
+    assert (turno.ferramentas, turno.rodadas) == ([], 0)
+    assert ia.escolhas == ["auto"]
+    assert "Ferramentas:" not in capsys.readouterr().out
+
+
+def test_loop_executa_a_ferramenta_e_devolve_o_resultado_para_a_ia(capsys):
+    ia = IAFalsa(
+        pede(("call_1", "consultar_regioes", '{"zona_sp": "Zona Sul"}')),
+        "Tem sim, em Interlagos! 😊\n\nQuer agendar uma visita?",
+    )
+
+    turno = respond(["Tem algo perto de Interlagos?"], llm=ia)
+
+    assert turno.baloes == ["Tem sim, em Interlagos! 😊", "Quer agendar uma visita?"]
+    assert (turno.ferramentas, turno.rodadas) == (["consultar_regioes"], 1)
+    assert ia.escolhas == ["auto", "auto"]
+    segunda = ia.chamadas[1]
+    # Só os campos que o provedor aceita de volta: nada de refusal e afins.
+    assert segunda[-2] == {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": "call_1",
+                "type": "function",
+                "function": {"name": "consultar_regioes", "arguments": '{"zona_sp": "Zona Sul"}'},
+            }
+        ],
+    }
+    assert segunda[-1]["role"] == "tool"
+    assert segunda[-1]["tool_call_id"] == "call_1"
+    resultado = json.loads(segunda[-1]["content"])
+    assert "Interlagos" in [r["regiao"] for r in resultado["regioes"]]
+    assert "observacao_interna" not in segunda[-1]["content"]
+    assert "Ferramentas: rodadas=1 chamadas=consultar_regioes" in capsys.readouterr().out
+
+
+def test_duas_ferramentas_na_mesma_rodada():
+    ia = IAFalsa(
+        pede(
+            ("a", "consultar_regioes", "{}"),
+            ("b", "consultar_horarios_plantao", '{"dia_semana": "Sábado"}'),
+        ),
+        "Maravilha!",
+    )
+
+    turno = respond(["Onde tem e que horas posso ir sábado?"], llm=ia)
+
+    assert (turno.ferramentas, turno.rodadas) == (["consultar_regioes", "consultar_horarios_plantao"], 1)
+    assert [(m["role"], m.get("tool_call_id")) for m in ia.chamadas[1][-3:]] == [
+        ("assistant", None),
+        ("tool", "a"),
+        ("tool", "b"),
+    ]
+
+
+def test_estouro_de_rodadas_forca_resposta_em_texto(capsys):
+    # A IA pediria ferramenta para sempre; a terceira chamada vai com "none".
+    ia = IAFalsa(
+        pede(("1", "consultar_regioes", "{}")),
+        pede(("2", "consultar_documentos", '{"tipo_renda": "CLT"}')),
+        pede(("3", "consultar_horarios_plantao", "{}"), conteudo="Vou confirmar com a Corretora Branca 😊"),
+    )
+
+    turno = respond(["Me conta tudo"], llm=ia)
+
+    assert ia.escolhas == ["auto"] * MAX_RODADAS_FERRAMENTAS + ["none"]
+    assert len(ia.chamadas) == MAX_RODADAS_FERRAMENTAS + 1
+    # A tool_call que veio mesmo com "none" não é executada; o texto é a resposta.
+    assert turno.text == "Vou confirmar com a Corretora Branca 😊"
+    assert (turno.ferramentas, turno.rodadas) == (["consultar_regioes", "consultar_documentos"], 2)
+    assert "Ferramentas: rodadas=2 chamadas=consultar_regioes,consultar_documentos" in capsys.readouterr().out
+
+
+def test_estouro_sem_texto_vira_resposta_vazia():
+    ia = IAFalsa(pede(("1", "consultar_regioes", "{}")))
+
+    turno = respond(["Oi"], llm=ia)
+
+    assert turno.baloes == []
+    assert turno.handoff is None
+
+
+def test_ferramenta_desconhecida_volta_erro_para_a_ia_e_nao_vai_ao_log(capsys):
+    ia = IAFalsa(pede(("x", "meu_cpf_e_12345678900", "{}")), "Oie!")
+
+    turno = respond(["Oi"], llm=ia)
+
+    assert turno.text == "Oie!"
+    assert "erro" in json.loads(ia.chamadas[1][-1]["content"])
+    log = capsys.readouterr().out
+    assert "chamadas=desconhecida" in log
+    assert "12345678900" not in log
+
+
+def test_log_nao_leva_argumentos_nem_resultados(capsys):
+    ia = IAFalsa(pede(("1", "consultar_documentos", '{"tipo_renda": "Autonomo"}')), "Maravilha!")
+
+    respond(["Quais documentos?"], llm=ia)
+
+    log = capsys.readouterr().out
+    assert "Autonomo" not in log
+    assert "extratos" not in log
+    assert "tipo_renda" not in log
+
+
+def test_so_o_texto_final_passa_pelo_check_outbound():
+    # O resultado da ferramenta não é rascunho; o texto final com preço é.
+    ia = IAFalsa(pede(("1", "consultar_regioes", "{}")), "A parcela fica em 800 por mês 😊")
+
+    turno = respond(["Qual a parcela em Interlagos?"], llm=ia)
+
+    assert turno.handoff is HandoffReason.BLOCKED_DRAFT
+    assert turno.text == ""
+    assert turno.ferramentas == ["consultar_regioes"]
+
+
+@pytest.mark.parametrize("erro", ["limite", "incompleta"])
+def test_erros_do_provedor_no_meio_do_loop_sobem_iguais(erro):
+    from app.llm import LimiteDoProvedor, RespostaIncompleta
+
+    excecao = LimiteDoProvedor("limite_de_requisicoes", 429, 3) if erro == "limite" else RespostaIncompleta("length")
+
+    class IAQueFalhaNaSegunda(IAFalsa):
+        def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+            if self.chamadas:
+                raise excecao
+            return super().chamar(mensagens, ferramentas, escolha_ferramenta)
+
+    with pytest.raises(type(excecao)):
+        respond(["Oi"], llm=IAQueFalhaNaSegunda(pede(("1", "consultar_regioes", "{}"))))

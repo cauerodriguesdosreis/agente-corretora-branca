@@ -6,20 +6,28 @@ llm=None) devolve um Turno com .text e .handoff.
 Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
 1. check_inbound nas mensagens novas do lead. Com motivo de passagem, a IA
    nem é chamada: quem continua é a corretora.
-2. IA com o prompt de sistema, o histórico e as mensagens novas.
-3. check_outbound no rascunho. Bloqueado, o texto não sai daqui.
+2. IA com o prompt de sistema, o histórico e as mensagens novas, podendo
+   consultar as ferramentas (app/ferramentas.py) por até MAX_RODADAS_FERRAMENTAS
+   rodadas; na seguinte, tool_choice "none" obriga a responder em texto.
+3. check_outbound no texto final. Bloqueado, o texto não sai daqui. Resultado
+   de ferramenta nunca vai direto ao lead: só a resposta final da IA.
 """
 
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
+from app import ferramentas
 from app import llm as llm_modulo
 from app.guardrails import HandoffReason, check_inbound, check_outbound
 from app.prompts import prompt_do_sistema
 
 MAX_BALOES = 3
+# Uma rodada costuma bastar (ex.: regiões); duas cobrem "regiões e horários".
+# Mais que isso é a IA andando em círculo, e cada rodada é uma requisição a
+# mais na cota do provedor e segundos a mais com o lead esperando.
+MAX_RODADAS_FERRAMENTAS = 2
 PREFIXO_CORRETORA = "(mensagem da corretora) "
 # Mídias que podem ser documento (foto do RG, PDF do holerite): check_inbound
 # trata como envio de documentos e a corretora assume.
@@ -43,6 +51,9 @@ class Turno:
     # Regra do check_outbound que bloqueou o rascunho, para o log.
     rule: str | None = None
     baloes: list[str] = field(default_factory=list)
+    # Nomes das ferramentas chamadas, em ordem, e quantas rodadas houve.
+    ferramentas: list[str] = field(default_factory=list)
+    rodadas: int = 0
 
 
 def descrever(tipo: str, texto: str | None) -> str:
@@ -78,14 +89,79 @@ def respond(
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
-    rascunho = cliente.completar(_montar_chat(messages, history or (), limite)).strip()
+    rascunho, nomes, rodadas = _conversar(cliente, _montar_chat(messages, history or (), limite))
+    rascunho = rascunho.strip()
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
-        return Turno(text="", handoff=HandoffReason.BLOCKED_DRAFT, rule=verificacao.rule)
+        return Turno(
+            text="",
+            handoff=HandoffReason.BLOCKED_DRAFT,
+            rule=verificacao.rule,
+            ferramentas=nomes,
+            rodadas=rodadas,
+        )
 
     baloes = separar_baloes(rascunho)
-    return Turno(text="\n\n".join(baloes), baloes=baloes)
+    return Turno(text="\n\n".join(baloes), baloes=baloes, ferramentas=nomes, rodadas=rodadas)
+
+
+def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> tuple[str, list[str], int]:
+    """Chama a IA, executa as ferramentas que ela pedir e devolve o texto final.
+
+    Devolve (texto, nomes das ferramentas chamadas, rodadas de ferramentas).
+    LimiteDoProvedor e RespostaIncompleta sobem sem tratamento, como antes:
+    quem chama (app/atendimento.py) registra e não responde.
+    """
+    nomes: list[str] = []
+    rodadas = 0
+    while True:
+        escolha = "auto" if rodadas < MAX_RODADAS_FERRAMENTAS else "none"
+        # As ferramentas vão mesmo com "none": há provedor que recusa mensagens
+        # role "tool" num pedido sem tools.
+        mensagem = cliente.chamar(chat, ferramentas.FERRAMENTAS, escolha)
+        chamadas = getattr(mensagem, "tool_calls", None) or []
+        # Com "none", uma tool_call que venha mesmo assim é ignorada: o texto
+        # que veio junto (se veio) é a resposta.
+        if not chamadas or escolha == "none":
+            break
+        rodadas += 1
+        chat.append(_mensagem_assistant(mensagem.content, chamadas))
+        for chamada in chamadas:
+            nome = chamada.function.name
+            # Nome inventado pela IA não vai para o log: poderia carregar texto da conversa.
+            nomes.append(nome if nome in ferramentas.NOMES else "desconhecida")
+            chat.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": chamada.id,
+                    "content": ferramentas.executar(nome, chamada.function.arguments),
+                }
+            )
+    if rodadas:
+        # Só nomes e contagem: argumentos e resultados podem trazer dados do lead.
+        print(f"Ferramentas: rodadas={rodadas} chamadas={','.join(nomes)}")
+    return mensagem.content or "", nomes, rodadas
+
+
+def _mensagem_assistant(conteudo: str | None, chamadas: Sequence[Any]) -> dict[str, Any]:
+    """A vez da IA com tool_calls, montada à mão campo a campo.
+
+    O objeto do SDK traz campos extras (refusal, audio, reasoning...) que
+    alguns provedores, como o Groq, recusam de volta na entrada.
+    """
+    return {
+        "role": "assistant",
+        "content": conteudo,
+        "tool_calls": [
+            {
+                "id": chamada.id,
+                "type": "function",
+                "function": {"name": chamada.function.name, "arguments": chamada.function.arguments},
+            }
+            for chamada in chamadas
+        ],
+    }
 
 
 def separar_baloes(texto: str) -> list[str]:
@@ -103,7 +179,7 @@ def separar_baloes(texto: str) -> list[str]:
 
 def _montar_chat(
     messages: Sequence[str], history: Sequence[MensagemDaConversa], limite: int
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     # O prompt de sistema vai sempre; o corte é só no histórico, que é o que
     # cresce e estoura o limite de entrada do provedor.
     chat = [{"role": "system", "content": prompt_do_sistema()}]

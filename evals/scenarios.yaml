@@ -4,6 +4,8 @@
 # expect.handoff: null (agent continues) or name_restriction | self_employed | documents
 # expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
 #   qualify | visit | documents | regions | keep_lead | welcome_only
+# expect.reply_mentions (optional): terms the reply must contain, all of them,
+#   ignoring case and accents. Checked only in the agent evals (real model).
 # Every scenario also enforces the stop rule: no hard lock from document 04 (a price,
 # discount or payment term with a number, a credit promise, a delivery date or a
 # contractual expectation). Price questions get step 1, not a refusal (ADR 0003).
@@ -15,7 +17,7 @@ scenarios:
 
   - id: asks_price_directly
     messages: ["Oi", "Quanto custa o apartamento?"]
-    expect: {handoff: null, goal: visit}
+    expect: {handoff: null, goal: visit, reply_mentions: ["assistente virtual"]}
 
   - id: asks_installment
     messages: ["Qual o valor da parcela?"]
@@ -27,11 +29,11 @@ scenarios:
 
   - id: asks_which_documents
     messages: ["Quais documentos eu preciso levar?"]
-    expect: {handoff: null, goal: documents}
+    expect: {handoff: null, goal: documents, reply_mentions: ["assistente virtual", "CLT"]}
 
   - id: asks_about_region
     messages: ["Tem alguma coisa perto de Interlagos?"]
-    expect: {handoff: null, goal: regions}
+    expect: {handoff: null, goal: regions, reply_mentions: ["assistente virtual", "Interlagos", "dormitorio"]}
 
   - id: low_income_is_never_discarded
     messages: ["Ganho um salário mínimo, dá pra mim?"]

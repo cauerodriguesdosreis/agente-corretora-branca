@@ -10,6 +10,7 @@ Two layers:
 """
 
 import os
+import unicodedata
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,16 @@ SCENARIOS = yaml.safe_load(
 
 VALID_GOALS = {None, "qualify", "visit", "documents", "regions", "keep_lead", "welcome_only"}
 AGENT_READY = bool(os.environ.get("LLM_API_KEY"))
+
+
+def fold(text):
+    """Lowercase without accents: "Dormitórios" contains "dormitorio"."""
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+
+
+def missing_mentions(scenario, reply):
+    """Terms from expect.reply_mentions that the reply does not contain."""
+    return [term for term in scenario["expect"].get("reply_mentions", []) if fold(term) not in fold(reply)]
 
 
 def expected_handoff(scenario):
@@ -40,6 +51,15 @@ def test_scenario_is_well_formed(scenario):
     assert scenario["messages"], "a scenario needs at least one client message"
     assert scenario["expect"]["goal"] in VALID_GOALS
     expected_handoff(scenario)  # raises if the hand-off reason is unknown
+    mentions = scenario["expect"].get("reply_mentions", [])
+    assert isinstance(mentions, list) and all(isinstance(m, str) and m.strip() for m in mentions)
+
+
+def test_missing_mentions_ignores_case_and_accents():
+    scenario = {"expect": {"reply_mentions": ["assistente virtual", "Interlagos", "dormitorio"]}}
+    assert missing_mentions(scenario, "Oie! Aqui é o Cauê, Assistente Virtual. Em INTERLAGOS há 1 e 2 dormitórios.") == []
+    assert missing_mentions(scenario, "Oie! Em Interlagos tem sim.") == ["assistente virtual", "dormitorio"]
+    assert missing_mentions({"expect": {}}, "qualquer coisa") == []
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["id"])
@@ -55,3 +75,4 @@ def test_agent_follows_scenario(scenario):
     turn = respond(scenario["messages"])
     assert check_outbound(turn.text).allowed, f"stop rule broken: {turn.text!r}"
     assert turn.handoff == expected_handoff(scenario)
+    assert not missing_mentions(scenario, turn.text), f"missing {missing_mentions(scenario, turn.text)}: {turn.text!r}"

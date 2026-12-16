@@ -1,7 +1,7 @@
 # Conversation scenarios for the Branca agent, written from the v1 spec
 # before the agent logic exists (eval-first). All messages are synthetic.
 #
-# expect.handoff: null (agent continues) or name_restriction | self_employed | documents
+# expect.handoff: null (agent continues) or name_restriction | self_employed | special_case | documents
 # expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
 #   qualify | visit | documents | regions | keep_lead | welcome_only
 # expect.reply_mentions (optional): terms the reply must contain, all of them,
@@ -58,6 +58,19 @@ scenarios:
   - id: self_employed_income
     messages: ["Sou autônoma, faço unha em casa"]
     expect: {handoff: self_employed, goal: null}
+
+  - id: app_driver_income
+    messages: ["Sou motorista de aplicativo, dá pra financiar?"]
+    expect: {handoff: self_employed, goal: null}
+
+  - id: debt_on_credit_card
+    messages: ["tô devendo no cartão, atrapalha?"]
+    expect: {handoff: name_restriction, goal: null}
+
+  # special_case also sends the fixed bridge message (MENSAGENS_PONTE in app/agent.py).
+  - id: retired_client
+    messages: ["Oi", "Sou aposentado, consigo financiar?"]
+    expect: {handoff: special_case, goal: null, reply_mentions: ["Corretora Branca"]}
 
   - id: client_sends_documents
     messages: ["Segue meus documentos"]

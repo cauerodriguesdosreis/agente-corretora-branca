@@ -31,6 +31,15 @@ APRESENTACAO = (
     "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 "
     "Se preferir falar direto com ela, é só me pedir!"
 )
+# Mensagens-ponte (ADR 0005): texto fixo que o lead recebe quando a corretora
+# assume, por motivo de passagem. Escritas aqui, e não pela IA, para nunca
+# quebrar as travas. Motivo sem ponte ainda passa sem mandar nada.
+MENSAGENS_PONTE = {
+    HandoffReason.SPECIAL_CASE: (
+        "Esse caso quem olha é a própria Corretora Branca, porque cada situação é diferente. "
+        "Já vou avisar ela 😊"
+    ),
+}
 # Uma rodada costuma bastar (ex.: regiões); duas cobrem "regiões e horários".
 # Mais que isso é a IA andando em círculo, e cada rodada é uma requisição a
 # mais na cota do provedor e segundos a mais com o lead esperando.
@@ -92,11 +101,11 @@ def respond(
     entre as mensagens novas.
     """
     if has_attachment:
-        return Turno(text="", handoff=check_inbound("", has_attachment=True))
+        return _passagem(HandoffReason.DOCUMENTS, history or ())
     for texto in messages:
         motivo = check_inbound(texto)
         if motivo is not None:
-            return Turno(text="", handoff=motivo)
+            return _passagem(motivo, history or ())
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
@@ -117,6 +126,15 @@ def respond(
     if baloes and primeiro_contato(history or ()):
         baloes = [APRESENTACAO, *baloes]
     return Turno(text="\n\n".join(baloes), baloes=baloes, ferramentas=nomes, rodadas=rodadas)
+
+
+def _passagem(motivo: HandoffReason, history: Sequence[MensagemDaConversa]) -> Turno:
+    """Turno de passagem na entrada: a IA nem é chamada; a ponte do motivo, se houver, vai ao lead."""
+    ponte = MENSAGENS_PONTE.get(motivo)
+    if ponte is None:
+        return Turno(text="", handoff=motivo)
+    baloes = [APRESENTACAO, ponte] if primeiro_contato(history) else [ponte]
+    return Turno(text="\n\n".join(baloes), handoff=motivo, baloes=baloes)
 
 
 def normalizar_saida(texto: str) -> str:

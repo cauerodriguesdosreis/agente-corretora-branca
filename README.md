@@ -37,8 +37,9 @@ Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only s
 
 | Trigger | The client gets | The broker gets |
 | --- | --- | --- |
-| Client mentions a name restriction (SPC, Serasa) | A bridge message: the broker handles this personally | An alert, right away |
-| Client is self-employed or has informal income | A bridge message: the broker handles this personally | An alert, right away |
+| Client mentions a name restriction (SPC, Serasa, debts, a CPF problem, a low score) | A bridge message: the broker handles this personally | An alert, right away |
+| Client is self-employed or has informal income (app driver, odd jobs, cleaner, freelancer, own business) | A bridge message: the broker handles this personally | An alert, right away |
+| Special case: retired, pensioner, civil servant or already owns a home | A bridge message: each case is different, so the broker looks at it herself | An alert, right away |
 | Client sends documents | A bridge message: received, passed to the broker | An alert, right away |
 | Client asks about price, down payment or installments (step 1) | The agent answers: the amount depends on what Caixa approves for their profile, so the first step is a credit analysis or a visit | Nothing: step 1 is the agent's job, not a hand-off |
 | The LLM drafts a reply that breaks a hard lock: a final price, discount or payment term with a number; a promise of credit approval or of what Caixa releases; a construction delivery date; anything that sets a contractual expectation, such as offering the price table | The draft is never sent; the bridge message goes instead | An alert, right away |

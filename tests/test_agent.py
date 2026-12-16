@@ -10,6 +10,7 @@ import pytest
 from app.agent import (
     APRESENTACAO,
     MAX_RODADAS_FERRAMENTAS,
+    MENSAGENS_PONTE,
     PREFIXO_CORRETORA,
     descrever,
     mensagem_de_sistema,
@@ -20,7 +21,7 @@ from app.agent import (
 )
 from app import ferramentas
 from app.ferramentas import FERRAMENTAS
-from app.guardrails import HandoffReason
+from app.guardrails import HandoffReason, check_outbound
 from app.prompts import prompt_do_sistema
 
 
@@ -135,6 +136,27 @@ def test_passagem_na_entrada_nao_chama_a_ia(mensagens, motivo):
     assert turno.handoff is motivo
     assert turno.text == ""
     assert ia.chamadas == []
+
+
+def test_caso_especial_manda_a_ponte_sem_chamar_a_ia():
+    ia = IAFalsa()
+
+    turno = respond(["Sou aposentado"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is HandoffReason.SPECIAL_CASE
+    assert turno.baloes == [MENSAGENS_PONTE[HandoffReason.SPECIAL_CASE]]
+    assert ia.chamadas == []
+
+
+def test_caso_especial_no_primeiro_contato_se_apresenta_antes_da_ponte():
+    turno = respond(["Oi, sou pensionista"], llm=IAFalsa())
+
+    assert turno.baloes == [APRESENTACAO, MENSAGENS_PONTE[HandoffReason.SPECIAL_CASE]]
+
+
+def test_pontes_respeitam_as_travas():
+    for ponte in MENSAGENS_PONTE.values():
+        assert check_outbound(ponte).allowed, ponte
 
 
 def test_anexo_passa_para_a_corretora_sem_chamar_a_ia():

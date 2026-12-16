@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from app import atendimento, repositorio
-from app.agent import APRESENTACAO
+from app.agent import APRESENTACAO, MENSAGENS_PONTE
 from app.atendimento import BOAS_VINDAS, inicio_fora_do_horario, processar, separar_novas
 from app.eventos import Mensagem
-from app.guardrails import SAO_PAULO
+from app.guardrails import SAO_PAULO, HandoffReason
 from app.repositorio import Registro, Situacao
 
 LEAD = "+5511999998888"
@@ -279,6 +279,20 @@ async def test_handoff_nao_chama_a_ia_nem_envia(banco, ia, envio, atender, capsy
     log = capsys.readouterr().out
     assert f"Passagem para a corretora: name_restriction {NUMERO_MASCARADO}" in log
     assert "sujo" not in log
+    assert LEAD not in log
+
+
+async def test_caso_especial_passa_para_a_corretora_com_a_ponte(banco, ia, envio, atender, capsys):
+    await atender(banco.gravar_do_lead("Sou aposentado, consigo?"))
+
+    ponte = MENSAGENS_PONTE[HandoffReason.SPECIAL_CASE]
+    assert ia.chamadas == []
+    assert envio.enviados == [(LEAD, APRESENTACAO), (LEAD, ponte)]
+    assert [texto for _, texto in banco.do_agente()] == [APRESENTACAO, ponte]
+    assert banco.estados[LEAD] == "corretora"
+    log = capsys.readouterr().out
+    assert f"Passagem para a corretora: special_case {NUMERO_MASCARADO}" in log
+    assert "aposentado" not in log
     assert LEAD not in log
 
 

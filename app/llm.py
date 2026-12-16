@@ -11,7 +11,7 @@ Variáveis de ambiente (lidas por ler_configuracao):
 - LLM_MAX_HISTORY_MESSAGES (opcional, padrão 10): quantas mensagens
   anteriores da conversa vão para a IA.
 - LLM_REASONING_EFFORT (opcional): vai como reasoning_effort, para modelos
-  que raciocinam antes de responder (ex.: "low" no gpt-oss do Groq). Vazio,
+  que raciocinam antes de responder (ex.: "medium" no gpt-oss do Groq). Vazio,
   o campo nem vai: há provedor e modelo que recusam.
 
 Quem usa o cliente (app/agent.py) depende só de ClienteLLM, para os testes
@@ -29,9 +29,11 @@ import openai
 from openai import OpenAI
 
 TEMPERATURA = 0.3
-# Até 3 balões de uma ou duas frases cabem com folga em ~300 tokens; o limite
-# também corta uma resposta que desande em texto longo.
-MAX_TOKENS_SAIDA = 300
+# Até 3 balões de uma ou duas frases cabem em ~300 tokens; os outros ~200
+# são para o raciocínio de um modelo que pensa com esforço "medium" (a lista
+# de documentos também é maior que um balão comum). O limite ainda corta uma
+# resposta que desande em texto longo.
+MAX_TOKENS_SAIDA = 500
 # O lead espera no WhatsApp; mais que isso, melhor desistir e não responder
 # do que mandar uma resposta minutos depois.
 TIMEOUT_SEGUNDOS = 20

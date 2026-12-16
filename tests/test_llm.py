@@ -64,7 +64,7 @@ def test_chama_a_base_url_com_o_modelo_e_os_limites(cliente, pedidos):
     corpo = json.loads(pedido.content)
     assert corpo["model"] == "modelo-teste"
     assert corpo["temperature"] == TEMPERATURA == 0.3
-    assert corpo["max_completion_tokens"] == MAX_TOKENS_SAIDA == 300
+    assert corpo["max_completion_tokens"] == MAX_TOKENS_SAIDA == 500
     # Sem ferramentas nem esforço configurado, os campos nem vão: há provedor
     # que recusa tools vazio ou reasoning_effort em modelo que não raciocina.
     assert "tools" not in corpo and "tool_choice" not in corpo
@@ -76,10 +76,10 @@ def test_reasoning_effort_vai_quando_configurado(pedidos):
         pedidos.append(pedido)
         return httpx2.Response(200, json=resposta_do_chat("Oie!"))
 
-    config = ConfiguracaoLLM(CONFIG.base_url, CONFIG.api_key, CONFIG.model, reasoning_effort="low")
+    config = ConfiguracaoLLM(CONFIG.base_url, CONFIG.api_key, CONFIG.model, reasoning_effort="medium")
     ClienteChat(config, http_client=httpx2.Client(transport=httpx2.MockTransport(responder))).completar(CHAT)
 
-    assert json.loads(pedidos[0].content)["reasoning_effort"] == "low"
+    assert json.loads(pedidos[0].content)["reasoning_effort"] == "medium"
 
 
 def test_ferramentas_vao_como_tools_e_tool_choice_e_o_tool_call_volta(pedidos):
@@ -149,7 +149,7 @@ def test_base_url_sem_https_derruba_a_subida():
 
 def test_reasoning_effort_e_opcional():
     assert ler_configuracao(AMBIENTE).reasoning_effort is None
-    assert ler_configuracao({**AMBIENTE, "LLM_REASONING_EFFORT": " low "}).reasoning_effort == "low"
+    assert ler_configuracao({**AMBIENTE, "LLM_REASONING_EFFORT": " medium "}).reasoning_effort == "medium"
 
 
 def test_limite_do_historico():

@@ -128,7 +128,7 @@ The server needs `YCLOUD_WEBHOOK_SECRET`, `DATABASE_URL`, `LLM_BASE_URL` (the Op
 | `observacao` | listed numbers, ad leads, existing conversations | listed numbers |
 | `producao` | listed numbers, ad leads, existing conversations | everyone saved |
 
-`LLM_MAX_HISTORY_MESSAGES` (default 10) caps how many earlier messages go to the model; the system prompt always goes. `LLM_REASONING_EFFORT` (optional, such as `low`) is sent as `reasoning_effort` for models that reason before answering; their reasoning counts against the 300-token output cap. See `.env.example`. A missing or invalid value stops the server from starting. The agent evals in `tests/test_evals.py` call the real model and run only when `LLM_API_KEY` is set. `scripts/smoke_llm.py` checks the provider and tool calling without touching the database or WhatsApp. Create the tables with `python scripts/criar_tabelas.py`.
+`LLM_MAX_HISTORY_MESSAGES` (default 10) caps how many earlier messages go to the model; the system prompt always goes. `LLM_REASONING_EFFORT` (optional, such as `medium`) is sent as `reasoning_effort` for models that reason before answering; their reasoning counts against the 500-token output cap. See `.env.example`. A missing or invalid value stops the server from starting. The agent evals in `tests/test_evals.py` call the real model and run only when `LLM_API_KEY` is set. `scripts/smoke_llm.py` checks the provider and tool calling without touching the database or WhatsApp. Create the tables with `python scripts/criar_tabelas.py`.
 
 ## Roadmap
 

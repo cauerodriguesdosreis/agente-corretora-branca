@@ -167,9 +167,14 @@ class HandoffReason(str, Enum):
     SPECIAL_CASE = "special_case"
     # The client asked for a person: the agent never insists on staying.
     HUMAN_REQUEST = "human_request"
-    # Not an inbound trigger: set by app/agent.py when check_outbound blocks
-    # the LLM draft. Kept here so every hand-off reason lives in one enum.
+    # Not inbound triggers, kept here so every hand-off reason lives in one
+    # enum. Set by app/agent.py when check_outbound blocks the LLM draft:
     BLOCKED_DRAFT = "rascunho_bloqueado"
+    # Set by the LLM through the passar_para_corretora tool (app/ferramentas.py):
+    VISIT_CHOSEN = "visita_escolhida"
+    INSISTED_ON_PRICE = "insistiu_em_valor"
+    ANGRY = "irritado"
+    NO_TIME_FITS = "sem_horario"
 
 
 # "nao tenho divida", "nao sou autonomo", "nem aposentado": a negation right

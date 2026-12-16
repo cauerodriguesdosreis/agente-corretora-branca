@@ -86,17 +86,15 @@ async def processar(
 
         if turno.handoff is not None:
             # Passa antes de mandar a ponte: se o envio falhar, o agente já
-            # está em silêncio e a corretora assume mesmo assim. Motivo sem
-            # ponte (ADR 0005, ainda não escritas) passa sem mandar nada.
-            passou = await _banco(repositorio.passar_para_corretora, telefone, turno.handoff.value, None)
+            # está em silêncio e a corretora assume mesmo assim.
+            passou = await _banco(repositorio.passar_para_corretora, telefone, turno.handoff.value, turno.detalhe)
             if not passou:
                 print(f"Passagem para a corretora: ela já tinha assumido, nada enviado {numero}")
                 return
             regra = f" regra={turno.rule}" if turno.rule else ""
             print(f"Passagem para a corretora: {turno.handoff.value}{regra} {numero}")
-            if turno.baloes:
-                await _enviar_baloes(telefone, turno.baloes, enviar)
-                print(f"Mensagem-ponte enviada: {turno.handoff.value} {numero}")
+            await _enviar_baloes(telefone, turno.baloes, enviar)
+            print(f"Mensagem-ponte enviada: {turno.handoff.value} {numero}")
             return
 
         if not turno.baloes:

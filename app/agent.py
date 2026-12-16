@@ -9,8 +9,9 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
 2. IA com o prompt de sistema, o histórico e as mensagens novas, podendo
    consultar as ferramentas (app/ferramentas.py) por até MAX_RODADAS_FERRAMENTAS
    rodadas; na seguinte, tool_choice "none" obriga a responder em texto.
-3. check_outbound no texto final. Bloqueado, o texto não sai daqui. Resultado
-   de ferramenta nunca vai direto ao lead: só a resposta final da IA.
+3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
+   ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
+   resposta final da IA ou a ponte fixa.
 """
 
 import re
@@ -21,7 +22,7 @@ from typing import Any, Protocol
 from app import ferramentas
 from app import llm as llm_modulo
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
-from app.prompts import prompt_do_sistema
+from app.prompts import ponte, prompt_do_sistema
 
 MAX_BALOES = 3
 # Primeiro balão da conversa, fixo e fora do limite de MAX_BALOES. Pelo
@@ -31,15 +32,6 @@ APRESENTACAO = (
     "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 "
     "Se preferir falar direto com ela, é só me pedir!"
 )
-# Mensagens-ponte (ADR 0005): texto fixo que o lead recebe quando a corretora
-# assume, por motivo de passagem. Escritas aqui, e não pela IA, para nunca
-# quebrar as travas. Motivo sem ponte ainda passa sem mandar nada.
-MENSAGENS_PONTE = {
-    HandoffReason.SPECIAL_CASE: (
-        "Esse caso quem olha é a própria Corretora Branca, porque cada situação é diferente. "
-        "Já vou avisar ela 😊"
-    ),
-}
 # Uma rodada costuma bastar (ex.: regiões); duas cobrem "regiões e horários".
 # Mais que isso é a IA andando em círculo, e cada rodada é uma requisição a
 # mais na cota do provedor e segundos a mais com o lead esperando.
@@ -71,6 +63,8 @@ class Turno:
     # Regra do check_outbound que bloqueou o rascunho, para o log.
     rule: str | None = None
     baloes: list[str] = field(default_factory=list)
+    # O que acompanha a passagem; na visita, {"dia", "horario", "local"}.
+    detalhe: dict[str, str] | None = None
     # Nomes das ferramentas chamadas, em ordem, e quantas rodadas houve.
     ferramentas: list[str] = field(default_factory=list)
     rodadas: int = 0
@@ -114,12 +108,8 @@ def respond(
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
-        return Turno(
-            text="",
-            handoff=HandoffReason.BLOCKED_DRAFT,
-            rule=verificacao.rule,
-            ferramentas=nomes,
-            rodadas=rodadas,
+        return _passagem(
+            HandoffReason.BLOCKED_DRAFT, history or (), rule=verificacao.rule, ferramentas=nomes, rodadas=rodadas
         )
 
     baloes = separar_baloes(rascunho)
@@ -128,13 +118,21 @@ def respond(
     return Turno(text="\n\n".join(baloes), baloes=baloes, ferramentas=nomes, rodadas=rodadas)
 
 
-def _passagem(motivo: HandoffReason, history: Sequence[MensagemDaConversa]) -> Turno:
-    """Turno de passagem na entrada: a IA nem é chamada; a ponte do motivo, se houver, vai ao lead."""
-    ponte = MENSAGENS_PONTE.get(motivo)
-    if ponte is None:
-        return Turno(text="", handoff=motivo)
-    baloes = [APRESENTACAO, ponte] if primeiro_contato(history) else [ponte]
-    return Turno(text="\n\n".join(baloes), handoff=motivo, baloes=baloes)
+def _passagem(
+    motivo: HandoffReason,
+    history: Sequence[MensagemDaConversa],
+    detalhe: dict[str, str] | None = None,
+    **extras: Any,
+) -> Turno:
+    """Turno de passagem: os balões são a ponte fixa do motivo (app/prompts/pontes.md).
+
+    Nada da IA vai ao lead: o rascunho bloqueado é descartado e só a ponte
+    sai. No primeiro contato, a apresentação vem antes dela.
+    """
+    baloes = ponte(motivo, detalhe)
+    if primeiro_contato(history):
+        baloes = [APRESENTACAO, *baloes]
+    return Turno(text="\n\n".join(baloes), handoff=motivo, baloes=baloes, detalhe=detalhe, **extras)
 
 
 def normalizar_saida(texto: str) -> str:

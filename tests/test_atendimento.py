@@ -7,10 +7,11 @@ from types import SimpleNamespace
 import pytest
 
 from app import atendimento, repositorio
-from app.agent import APRESENTACAO, MENSAGENS_PONTE
+from app.agent import APRESENTACAO
 from app.atendimento import BOAS_VINDAS, inicio_fora_do_horario, processar, separar_novas
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, HandoffReason
+from app.prompts import ponte
 from app.repositorio import Registro, Situacao
 
 LEAD = "+5511999998888"
@@ -275,11 +276,11 @@ def test_inicio_fora_do_horario(momento, inicio):
 # --- passagem para a corretora ---------------------------------------------------
 
 
-async def test_handoff_nao_chama_a_ia_nem_envia(banco, ia, envio, atender, capsys):
+async def test_handoff_nao_chama_a_ia_e_manda_a_ponte(banco, ia, envio, atender, capsys):
     await atender(banco.gravar_do_lead("Tenho nome sujo, consigo financiar?"))
 
     assert ia.chamadas == []
-    assert envio.enviados == []
+    assert [texto for _, texto in envio.enviados] == [APRESENTACAO, *ponte(HandoffReason.NAME_RESTRICTION)]
     assert banco.estados[LEAD] == "corretora"
     assert banco.passagens == [(LEAD, "name_restriction", None)]
     log = capsys.readouterr().out
@@ -291,10 +292,10 @@ async def test_handoff_nao_chama_a_ia_nem_envia(banco, ia, envio, atender, capsy
 async def test_caso_especial_passa_para_a_corretora_com_a_ponte(banco, ia, envio, atender, capsys):
     await atender(banco.gravar_do_lead("Sou aposentado, consigo?"))
 
-    ponte = MENSAGENS_PONTE[HandoffReason.SPECIAL_CASE]
+    (texto_da_ponte,) = ponte(HandoffReason.SPECIAL_CASE)
     assert ia.chamadas == []
-    assert envio.enviados == [(LEAD, APRESENTACAO), (LEAD, ponte)]
-    assert [texto for _, texto in banco.do_agente()] == [APRESENTACAO, ponte]
+    assert envio.enviados == [(LEAD, APRESENTACAO), (LEAD, texto_da_ponte)]
+    assert [texto for _, texto in banco.do_agente()] == [APRESENTACAO, texto_da_ponte]
     assert banco.estados[LEAD] == "corretora"
     log = capsys.readouterr().out
     assert f"Passagem para a corretora: special_case {NUMERO_MASCARADO}" in log
@@ -309,17 +310,38 @@ async def test_imagem_do_lead_passa_para_a_corretora(banco, ia, envio, atender):
     assert banco.estados[LEAD] == "corretora"
 
 
-async def test_rascunho_bloqueado_nao_e_enviado(banco, envio, atender, capsys):
+async def test_rascunho_bloqueado_nao_e_enviado_e_vai_a_ponte(banco, envio, atender, capsys):
     ia = IAFalsa("Fica em R$ 230.000, e a parcela em 800 por mês 😊")
 
     await processar(banco.gravar_do_lead("Quanto custa?"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
 
-    assert envio.enviados == []
-    assert banco.do_agente() == []
+    baloes = [APRESENTACAO, *ponte(HandoffReason.BLOCKED_DRAFT)]
+    assert [texto for _, texto in envio.enviados] == baloes
+    assert [texto for _, texto in banco.do_agente()] == baloes
     assert banco.estados[LEAD] == "corretora"
     log = capsys.readouterr().out
     assert f"Passagem para a corretora: rascunho_bloqueado regra=currency_amount {NUMERO_MASCARADO}" in log
     assert "230" not in log
+
+
+async def test_ponte_sai_uma_vez_por_passagem(banco, ia, envio, atender):
+    await atender(banco.gravar_do_lead("Sou aposentado"))
+    # Depois da passagem a conversa é da corretora: outro gatilho não manda outra ponte.
+    await atender(banco.gravar_do_lead("Quero falar com a corretora"))
+
+    assert [texto for _, texto in envio.enviados] == [APRESENTACAO, *ponte(HandoffReason.SPECIAL_CASE)]
+    assert banco.passagens == [(LEAD, "special_case", None)]
+
+
+async def test_passagem_que_nao_muda_o_estado_nao_manda_ponte(banco, ia, envio, monkeypatch, capsys):
+    # A corretora assumiu entre a checagem e a passagem: passar_para_corretora devolve False.
+    mensagem = banco.gravar_do_lead("Quero falar com a corretora")
+    monkeypatch.setattr(banco, "passar_para_corretora", lambda telefone, motivo, detalhe: False)
+
+    await processar(mensagem, espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert envio.enviados == []
+    assert f"ela já tinha assumido, nada enviado {NUMERO_MASCARADO}" in capsys.readouterr().out
 
 
 # --- falhas ----------------------------------------------------------------------

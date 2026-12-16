@@ -10,7 +10,6 @@ import pytest
 from app.agent import (
     APRESENTACAO,
     MAX_RODADAS_FERRAMENTAS,
-    MENSAGENS_PONTE,
     PREFIXO_CORRETORA,
     descrever,
     mensagem_de_sistema,
@@ -21,8 +20,8 @@ from app.agent import (
 )
 from app import ferramentas
 from app.ferramentas import FERRAMENTAS
-from app.guardrails import HandoffReason, check_outbound
-from app.prompts import prompt_do_sistema
+from app.guardrails import HandoffReason
+from app.prompts import ponte, prompt_do_sistema
 
 
 def texto(conteudo):
@@ -135,7 +134,8 @@ def test_passagem_na_entrada_nao_chama_a_ia(mensagens, motivo):
     turno = respond(mensagens, llm=ia)
 
     assert turno.handoff is motivo
-    assert turno.text == ""
+    # Primeiro contato: apresentação e depois a ponte fixa do motivo.
+    assert turno.baloes == [APRESENTACAO, *ponte(motivo)]
     assert ia.chamadas == []
 
 
@@ -145,19 +145,14 @@ def test_caso_especial_manda_a_ponte_sem_chamar_a_ia():
     turno = respond(["Sou aposentado"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.handoff is HandoffReason.SPECIAL_CASE
-    assert turno.baloes == [MENSAGENS_PONTE[HandoffReason.SPECIAL_CASE]]
+    assert turno.baloes == [*ponte(HandoffReason.SPECIAL_CASE)]
     assert ia.chamadas == []
 
 
 def test_caso_especial_no_primeiro_contato_se_apresenta_antes_da_ponte():
     turno = respond(["Oi, sou pensionista"], llm=IAFalsa())
 
-    assert turno.baloes == [APRESENTACAO, MENSAGENS_PONTE[HandoffReason.SPECIAL_CASE]]
-
-
-def test_pontes_respeitam_as_travas():
-    for ponte in MENSAGENS_PONTE.values():
-        assert check_outbound(ponte).allowed, ponte
+    assert turno.baloes == [APRESENTACAO, *ponte(HandoffReason.SPECIAL_CASE)]
 
 
 def test_anexo_passa_para_a_corretora_sem_chamar_a_ia():
@@ -176,8 +171,9 @@ def test_rascunho_bloqueado_nao_devolve_o_texto():
 
     assert turno.handoff is HandoffReason.BLOCKED_DRAFT
     assert turno.rule == "installment_amount"
-    assert turno.text == ""
-    assert turno.baloes == []
+    # O rascunho nunca sai; só a ponte fixa.
+    assert "800" not in turno.text
+    assert turno.baloes == [APRESENTACAO, *ponte(HandoffReason.BLOCKED_DRAFT)]
 
 
 def test_resposta_permitida_volta_em_baloes():
@@ -335,7 +331,7 @@ def test_so_o_texto_final_passa_pelo_check_outbound():
     turno = respond(["Qual a parcela em Interlagos?"], llm=ia)
 
     assert turno.handoff is HandoffReason.BLOCKED_DRAFT
-    assert turno.text == ""
+    assert "800" not in turno.text
     assert turno.ferramentas == ["consultar_regioes"]
 
 
@@ -390,11 +386,11 @@ def test_sem_apresentacao_depois_que_alguem_da_corretora_falou(autor):
     assert turno.baloes == ["Maravilha!"]
 
 
-def test_apresentacao_nao_vai_sozinha_nem_em_rascunho_bloqueado():
+def test_apresentacao_nao_vai_sozinha_e_no_rascunho_bloqueado_vai_com_a_ponte():
     assert respond(["Oi"], llm=IAFalsa("")).baloes == []
-    bloqueado = respond(["Qual a parcela?"], llm=IAFalsa("A parcela fica em 800 por mês"))
+    bloqueado = respond(["Qual a parcela?"], history=JA_CONVERSANDO, llm=IAFalsa("A parcela fica em 800 por mês"))
     assert bloqueado.handoff is HandoffReason.BLOCKED_DRAFT
-    assert bloqueado.text == ""
+    assert bloqueado.baloes == ponte(HandoffReason.BLOCKED_DRAFT)
 
 
 def test_primeiro_contato():

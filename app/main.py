@@ -4,7 +4,7 @@ from app.webhook import router as webhook_router, segredo_do_webhook
 from app.saude import router as saude_router
 from app.repositorio import url_do_banco
 from app.elegibilidade import ler_configuracao
-from app.prompts import prompt_do_sistema
+from app.prompts import pontes, prompt_do_sistema
 from app import ferramentas, llm, ycloud
 
 
@@ -20,6 +20,9 @@ async def lifespan(app: FastAPI):
     ler_configuracao()
     # Prompt lido uma vez aqui: arquivo ausente ou vazio derruba a subida.
     prompt_do_sistema()
+    # Pontes também: motivo sem ponte ou texto que quebra as travas derruba a
+    # subida, em vez de a passagem mandar algo errado ou nada.
+    pontes()
     # Planilhas das ferramentas também: sem elas a IA só diria "vou confirmar".
     ferramentas.carregar_dados()
     # Sem IA ou sem como enviar, o agente gravaria mensagens que nunca

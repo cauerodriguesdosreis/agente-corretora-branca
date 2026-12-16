@@ -5,16 +5,16 @@ mensagem do lead. Aqui ficam a espera para juntar mensagens seguidas, o
 horário de atendimento, a passagem para a corretora e o envio.
 
 Tudo que é externo (banco, IA, envio e relógio) pode ser trocado nos testes:
-o banco por repositorio.executar, a IA e o envio pelos parâmetros llm e
-enviar, e o relógio pelo parâmetro agora.
+o banco por repositorio.executar, a IA, o envio e o alerta pelos parâmetros
+llm, enviar e alertar, e o relógio pelo parâmetro agora.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 
-from app import repositorio, ycloud
-from app.agent import TIPOS_ANEXO, descrever, respond
+from app import alerta, repositorio, ycloud
+from app.agent import TIPOS_ANEXO, Turno, descrever, respond
 from app.elegibilidade import mascarar
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, SERVICE_END, within_service_hours
@@ -32,6 +32,7 @@ BOAS_VINDAS = (
 )
 
 Enviar = Callable[[str, str], Awaitable[str]]
+Alertar = Callable[[str, str, dict | None], Awaitable[None]]
 
 
 async def processar(
@@ -41,6 +42,7 @@ async def processar(
     llm: ClienteLLM | None = None,
     enviar: Enviar | None = None,
     agora: Callable[[], datetime] | None = None,
+    alertar: Alertar | None = None,
 ) -> None:
     telefone = mensagem.telefone
     numero = mascarar(telefone)
@@ -93,8 +95,7 @@ async def processar(
                 return
             regra = f" regra={turno.rule}" if turno.rule else ""
             print(f"Passagem para a corretora: {turno.handoff.value}{regra} {numero}")
-            await _enviar_baloes(telefone, turno.baloes, enviar)
-            print(f"Mensagem-ponte enviada: {turno.handoff.value} {numero}")
+            await _passar(telefone, turno, enviar, alertar, numero)
             return
 
         if not turno.baloes:
@@ -166,6 +167,24 @@ async def _ainda_e_a_vez(mensagem: Mensagem, numero: str) -> bool:
         print(f"Atendimento: conversa com a corretora, agente em silêncio {numero}")
         return False
     return True
+
+
+async def _passar(telefone: str, turno: Turno, enviar: Enviar | None, alertar: Alertar | None, numero: str) -> None:
+    """Ponte para o lead e depois alerta para a corretora, um sem depender do outro.
+
+    Falha na ponte ainda deixa o alerta sair (a corretora precisa saber mais
+    ainda); falha no alerta só vai para o log, sem texto nem número completo.
+    """
+    motivo = turno.handoff.value
+    try:
+        await _enviar_baloes(telefone, turno.baloes, enviar)
+        print(f"Mensagem-ponte enviada: {motivo} {numero}")
+    except Exception as erro:
+        print(f"Falha na mensagem-ponte: {_resumo_do_erro(erro)} {numero}")
+    try:
+        await (alertar or alerta.alertar_corretora)(telefone, motivo, turno.detalhe)
+    except Exception as erro:
+        print(f"Falha no alerta: {_resumo_do_erro(erro)} {numero}")
 
 
 async def _boas_vindas(telefone: str, momento: datetime, enviar: Enviar | None, numero: str) -> None:

@@ -51,3 +51,16 @@ async def test_erro_da_ycloud_vira_excecao():
 def test_numero_da_empresa_fora_do_e164_derruba_a_subida(numero):
     with pytest.raises(RuntimeError, match="WHATSAPP_NUMERO_EMPRESA"):
         ler_configuracao({"YCLOUD_API_KEY": "chave", "WHATSAPP_NUMERO_EMPRESA": numero})
+
+
+@pytest.mark.anyio
+async def test_remetente_troca_o_from():
+    pedidos = []
+
+    def responder(pedido):
+        pedidos.append(pedido)
+        return httpx.Response(200, json={"id": "ycloud-id", "wamid": "wamid.alerta"})
+
+    await enviar_texto("+5511988887777", "Alerta", transport=httpx.MockTransport(responder), remetente="+5511977776666")
+
+    assert json.loads(pedidos[0].content)["from"] == "+5511977776666"

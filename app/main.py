@@ -5,7 +5,7 @@ from app.saude import router as saude_router
 from app.repositorio import url_do_banco
 from app.elegibilidade import ler_configuracao
 from app.prompts import pontes, prompt_do_sistema
-from app import ferramentas, llm, ycloud
+from app import alerta, ferramentas, llm, ycloud
 
 
 @asynccontextmanager
@@ -29,6 +29,9 @@ async def lifespan(app: FastAPI):
     # responde: melhor o deploy falhar e a versão anterior continuar no ar.
     llm.ler_configuracao()
     ycloud.ler_configuracao()
+    # Alerta é opcional, mas número errado derruba: a corretora acharia que
+    # está recebendo os alertas e não estaria.
+    alerta.ler_configuracao()
     yield
 
 app = FastAPI(title="Agente Branca Corretora", lifespan=lifespan)

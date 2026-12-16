@@ -116,6 +116,23 @@ class EnvioFalso:
         return f"wamid.agente{len(self.enviados)}"
 
 
+@pytest.fixture(autouse=True)
+def sem_alerta_real(monkeypatch):
+    # Nenhum teste daqui manda alerta de verdade, mesmo com ALERTA_NUMERO no ambiente local.
+    monkeypatch.delenv("ALERTA_NUMERO", raising=False)
+
+
+class AlertaFalso:
+    def __init__(self, falhar=False):
+        self.alertas = []
+        self.falhar = falhar
+
+    async def __call__(self, telefone, motivo, detalhe):
+        if self.falhar:
+            raise RuntimeError(f"falhou o alerta de {telefone}")
+        self.alertas.append((telefone, motivo, detalhe))
+
+
 @pytest.fixture
 def banco(monkeypatch):
     falso = BancoFalso()
@@ -364,6 +381,39 @@ async def test_passagem_que_nao_muda_o_estado_nao_manda_ponte(banco, ia, envio, 
 
     assert envio.enviados == []
     assert f"ela já tinha assumido, nada enviado {NUMERO_MASCARADO}" in capsys.readouterr().out
+
+
+async def test_toda_passagem_alerta_a_corretora_depois_da_ponte(banco, ia, envio):
+    alerta = AlertaFalso()
+
+    await processar(banco.gravar_do_lead("Quero falar com a corretora"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA, alertar=alerta)
+
+    assert alerta.alertas == [(LEAD, "human_request", None)]
+    assert envio.enviados[-1] == (LEAD, ponte(HandoffReason.HUMAN_REQUEST)[-1])
+
+
+async def test_alerta_que_falha_nao_quebra_nada(banco, ia, envio, capsys):
+    await processar(
+        banco.gravar_do_lead("Sou pensionista"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA, alertar=AlertaFalso(falhar=True)
+    )
+
+    assert [texto for _, texto in envio.enviados] == [APRESENTACAO, *ponte(HandoffReason.SPECIAL_CASE)]
+    assert banco.estados[LEAD] == "corretora"
+    log = capsys.readouterr().out
+    assert f"Falha no alerta: RuntimeError {NUMERO_MASCARADO}" in log
+    assert LEAD not in log
+
+
+async def test_ponte_que_falha_ainda_alerta(banco, ia, capsys):
+    alerta = AlertaFalso()
+
+    await processar(
+        banco.gravar_do_lead("Sou pensionista"), espera=0, llm=ia, enviar=EnvioFalso(falhar=True), agora=lambda: DE_DIA, alertar=alerta
+    )
+
+    assert alerta.alertas == [(LEAD, "special_case", None)]
+    assert banco.estados[LEAD] == "corretora"
+    assert f"Falha na mensagem-ponte: RuntimeError {NUMERO_MASCARADO}" in capsys.readouterr().out
 
 
 # --- falhas ----------------------------------------------------------------------

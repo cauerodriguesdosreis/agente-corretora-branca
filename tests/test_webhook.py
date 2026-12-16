@@ -139,6 +139,8 @@ def test_servidor_sobe_com_todas_as_variaveis(monkeypatch):
         ("YCLOUD_API_KEY", ""),
         ("WHATSAPP_NUMERO_EMPRESA", ""),
         ("WHATSAPP_NUMERO_EMPRESA", "11900001111"),
+        ("ALERTA_NUMERO", "11988887777"),
+        ("ALERTA_REMETENTE", "chip"),
     ],
 )
 def test_servidor_nao_sobe_sem_ia_ou_envio(monkeypatch, variavel, valor):

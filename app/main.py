@@ -5,7 +5,7 @@ from app.saude import router as saude_router
 from app.repositorio import url_do_banco
 from app.elegibilidade import ler_configuracao
 from app.prompts import prompt_do_sistema
-from app import llm, ycloud
+from app import ferramentas, llm, ycloud
 
 
 @asynccontextmanager
@@ -20,6 +20,8 @@ async def lifespan(app: FastAPI):
     ler_configuracao()
     # Prompt lido uma vez aqui: arquivo ausente ou vazio derruba a subida.
     prompt_do_sistema()
+    # Planilhas das ferramentas também: sem elas a IA só diria "vou confirmar".
+    ferramentas.carregar_dados()
     # Sem IA ou sem como enviar, o agente gravaria mensagens que nunca
     # responde: melhor o deploy falhar e a versão anterior continuar no ar.
     llm.ler_configuracao()

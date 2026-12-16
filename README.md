@@ -140,7 +140,8 @@ The server needs `YCLOUD_WEBHOOK_SECRET`, `DATABASE_URL`, `LLM_BASE_URL` (the Op
 - [x] Message intake: lead messages and the broker's app messages saved in PostgreSQL; the broker's reply pauses the agent
 - [x] Eligibility lock for the broker's main number (test and production modes)
 - [x] Message handling: inbound guardrail, LLM, outbound guardrail, reply (bridge messages still to come)
-- [ ] LLM with tool calling for regions, documents and visit scheduling
+- [x] LLM with tool calling for regions, documents and sales-stand hours
+- [ ] Visit scheduling
 - [ ] Pilot on the broker's main number with Coexistence (December 2026)
 - [ ] Monthly metrics report for the broker
 

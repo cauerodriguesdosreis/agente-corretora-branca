@@ -41,6 +41,10 @@ PREFIXO_CORRETORA = "(mensagem da corretora) "
 TIPOS_ANEXO = ("image", "document")
 
 _LINHA_EM_BRANCO = re.compile(r"\n\s*\n")
+# Hífens e espaços especiais que alguns modelos usam no lugar dos comuns.
+# Trocados antes do check_outbound para a trava ver o mesmo texto que o lead.
+_TROCAS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u2009": " ", "\u202f": " "})
+_ESPACO_NO_FIM_DA_LINHA = re.compile(r"[ \t]+$", re.MULTILINE)
 
 
 class MensagemDaConversa(Protocol):
@@ -97,7 +101,7 @@ def respond(
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
     rascunho, nomes, rodadas = _conversar(cliente, _montar_chat(messages, history or (), limite))
-    rascunho = rascunho.strip()
+    rascunho = normalizar_saida(rascunho)
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
@@ -113,6 +117,11 @@ def respond(
     if baloes and primeiro_contato(history or ()):
         baloes = [APRESENTACAO, *baloes]
     return Turno(text="\n\n".join(baloes), baloes=baloes, ferramentas=nomes, rodadas=rodadas)
+
+
+def normalizar_saida(texto: str) -> str:
+    """Troca hífens e espaços especiais pelos comuns e tira espaço no fim das linhas."""
+    return _ESPACO_NO_FIM_DA_LINHA.sub("", texto.translate(_TROCAS)).strip()
 
 
 def primeiro_contato(history: Sequence[MensagemDaConversa]) -> bool:

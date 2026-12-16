@@ -18,6 +18,7 @@ from app.guardrails import (
     [
         # Lock 1: final price, discount or payment term with a number.
         ("O apartamento sai por R$ 230.000", "currency_amount"),
+        ("230 000 de financiamento", "currency_amount"),
         ("Fica em torno de 250 mil", "amount_in_words"),
         ("Fica uns duzentos mil", "amount_in_words"),
         ("O valor do apartamento fica em 230", "price_amount"),
@@ -81,6 +82,7 @@ def test_allows_step_one_replies(reply):
         "A entrada do plantão fica do lado da estação.",
         "Te espero na entrada do plantão às 10h.",
         "Mil desculpas pela demora!",
+        "RG/CPF, 2 holerites",
     ],
 )
 def test_allows_normal_replies(reply):

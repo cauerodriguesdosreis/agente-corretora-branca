@@ -13,6 +13,7 @@ from app.agent import (
     PREFIXO_CORRETORA,
     descrever,
     mensagem_de_sistema,
+    normalizar_saida,
     primeiro_contato,
     respond,
     separar_baloes,
@@ -164,6 +165,21 @@ def test_resposta_permitida_volta_em_baloes():
     assert turno.handoff is None
     assert turno.baloes == ["Oie! 😊", "Você já fez análise de crédito?", "Ou é seu primeiro contato?"]
     assert turno.text == "Oie! 😊\n\nVocê já fez análise de crédito?\n\nOu é seu primeiro contato?"
+
+
+def test_normalizar_saida_troca_hifens_e_espacos_especiais():
+    texto_ia = "Plantão\u00a0de Campo\u2009Limpo, 2\u202fquartos   \nRG\u2011CPF e pré\u2010análise \t\n\nOk  "
+
+    assert normalizar_saida(texto_ia) == "Plantão de Campo Limpo, 2 quartos\nRG-CPF e pré-análise\n\nOk"
+
+
+def test_milhar_com_espaco_fino_e_bloqueado_depois_de_normalizar():
+    ia = IAFalsa("Dá uns 230\u202f000 de financiamento")
+
+    turno = respond(["Quanto financia?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is HandoffReason.BLOCKED_DRAFT
+    assert turno.rule == "currency_amount"
 
 
 def test_mais_de_tres_baloes_junta_o_excedente_no_terceiro():

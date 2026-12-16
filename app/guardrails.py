@@ -82,8 +82,9 @@ _NOT_AFTER_IF_OR_HOW_MUCH = "".join(
 # Each pattern is matched against normalized text (lowercase, no accents).
 # Only the hard locks block; the first rule that matches names the block.
 PRICE_OR_CREDIT_PATTERNS: dict[str, str] = {
-    # Trava 1: "R$" seguido de número, ou número com ponto de milhar ("R$ 230.000", "230.000").
-    "currency_amount": r"r\$\s*\d|\b\d{1,3}(\.\d{3})+\b",
+    # Trava 1: "R$" seguido de número, ou número com milhar separado por ponto ou espaço
+    # ("R$ 230.000", "230.000", "230 000").
+    "currency_amount": r"r\$\s*\d|\b\d{1,3}([. ]\d{3})+\b",
     # Trava 1: número (algarismo ou extenso) seguido de mil, milhão ou reais ("250 mil", "duzentos mil").
     "amount_in_words": rf"(\d[\d.,]*|\b(um|poucos|{_NUMBER_WORDS})\b)\s*(mil|milhao|milhoes|reais)\b",
     # Trava 1: valor, preço ou "custa" com número até 25 caracteres depois ("o valor fica em 230").

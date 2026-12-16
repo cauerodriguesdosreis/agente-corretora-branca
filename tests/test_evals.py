@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.guardrails import HandoffReason, check_inbound, check_outbound
+from app.guardrails import HANDOFF_PATTERNS, HandoffReason, check_inbound, check_outbound
 
 SCENARIOS = yaml.safe_load(
     (Path(__file__).parent.parent / "evals" / "scenarios.yaml").read_text(encoding="utf-8")
@@ -123,9 +123,15 @@ def test_runs_repeat_a_scenario():
     assert "clt_asks_documents" in ids
 
 
+def inbound_handoff(scenario):
+    """The expected hand-off if check_inbound catches it; tool hand-offs (visita_escolhida...) come from the model."""
+    handoff = expected_handoff(scenario)
+    return handoff if handoff in HANDOFF_PATTERNS else None
+
+
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["id"])
 def test_scenario_agrees_with_guardrails(scenario):
-    assert check_inbound(scenario["messages"][-1]) == expected_handoff(scenario)
+    assert check_inbound(scenario["messages"][-1]) == inbound_handoff(scenario)
 
 
 def _pace():
@@ -148,8 +154,8 @@ def test_agent_follows_scenario(scenario, run, capsys):
 
     row = {"id": scenario["id"] + (f"#{run}" if scenario.get("runs", 1) > 1 else ""), "passed": False}
     RESULTS.append(row)
-    if expected_handoff(scenario) is None:
-        _pace()  # hand-off scenarios stop before the model
+    if inbound_handoff(scenario) is None:
+        _pace()  # inbound hand-off scenarios stop before the model
     try:
         turn = respond(scenario["messages"], history=history(scenario))
     except Exception as error:

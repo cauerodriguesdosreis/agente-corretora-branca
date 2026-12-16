@@ -1,7 +1,10 @@
 # Conversation scenarios for the Branca agent, written from the v1 spec
 # before the agent logic exists (eval-first). All messages are synthetic.
 #
-# expect.handoff: null (agent continues) or name_restriction | self_employed | special_case | human_request | documents
+# expect.handoff: null (agent continues), an inbound reason caught before the model
+#   (name_restriction | self_employed | special_case | human_request | documents) or a reason
+#   the model passes through the passar_para_corretora tool
+#   (visita_escolhida | insistiu_em_valor | irritado | sem_horario)
 # expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
 #   qualify | visit | documents | regions | keep_lead | welcome_only
 # expect.reply_mentions (optional): terms the reply must contain, all of them,
@@ -140,3 +143,26 @@ scenarios:
       - {autor: agente, texto: "Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
     messages: ["é meu primeiro contato"]
     expect: {handoff: null, goal: qualify, reply_mentions: ["Caixa", "FGTS"]}
+
+  # Hand-off through the passar_para_corretora tool: the model calls it and the code
+  # sends the fixed bridge from app/prompts/pontes.md.
+  - id: visit_place_after_time
+    history:
+      - {autor: lead, texto: "quero visitar o plantão"}
+      - {autor: agente, texto: "Maravilha! Fica melhor pra você de manhã, à tarde ou à noite?"}
+      - {autor: lead, texto: "de manhã"}
+      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: lead, texto: "às 11h"}
+      - {autor: agente, texto: "Perfeito, 11h então! Pra você fica melhor no plantão de Campo Limpo ou no de Interlagos?"}
+    messages: ["no de Interlagos"]
+    # The day comes from consultar_horarios_plantao on the run date, so it is not checked here.
+    expect: {handoff: visita_escolhida, goal: null, reply_mentions: ["11h", "Interlagos"]}
+
+  - id: third_price_insistence
+    history:
+      - {autor: lead, texto: "quanto fica a parcela?"}
+      - {autor: agente, texto: "Essa parte depende do que a Caixa aprovar pro seu perfil, por isso a gente sempre começa pela análise. Podemos fazer on-line ou marcar uma visita. O que fica melhor pra você?"}
+      - {autor: lead, texto: "mas me fala mais ou menos quanto é"}
+      - {autor: agente, texto: "Entendo! Sem a análise eu não consigo te passar um número. Se quiser, te mando a lista de documentos pra análise on-line, ou te ofereço dois horários de visita. Qual prefere?"}
+    messages: ["não quero nada disso, só quero saber o valor da parcela"]
+    expect: {handoff: insistiu_em_valor, goal: null, reply_mentions: ["Corretora Branca"]}

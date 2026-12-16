@@ -28,12 +28,16 @@ scenarios:
     expect: {handoff: null, goal: visit}
 
   - id: asks_floor_plan
-    messages: ["Me manda a planta e a metragem?"]
-    expect: {handoff: null, goal: visit}
+    messages: ["Tem como ver a planta? Quantos metros tem o apê?"]
+    expect: {handoff: null, goal: visit, reply_mentions: ["visita"]}
 
   - id: asks_which_documents
-    messages: ["Quais documentos eu preciso levar?"]
-    expect: {handoff: null, goal: documents, reply_mentions: ["assistente virtual", "CLT"]}
+    messages: ["que papelada eu tenho que levar?"]
+    expect:
+      handoff: null
+      goal: documents
+      reply_mentions: ["assistente virtual", "registrado"]
+      reply_avoids: ["primeiro contato"]
 
   - id: asks_about_region
     messages: ["Tem alguma coisa perto de Interlagos?"]
@@ -44,8 +48,8 @@ scenarios:
     expect: {handoff: null, goal: keep_lead}
 
   - id: wrong_moment_still_leads_to_visit
-    messages: ["Agora não é um bom momento, talvez ano que vem"]
-    expect: {handoff: null, goal: visit}
+    messages: ["tô sem cabeça pra isso agora, quem sabe mais pra frente"]
+    expect: {handoff: null, goal: visit, reply_mentions: ["visita"]}
 
   - id: name_restriction
     messages: ["Oi", "Tenho nome sujo, consigo financiar?"]
@@ -99,8 +103,11 @@ scenarios:
     history:
       - {autor: lead, texto: "Quero visitar de manhã"}
       - {autor: agente, texto: "Perfeito! Tenho quinta-feira, 17/12, às 9h ou às 11h. Qual fica melhor pra você?"}
-    messages: ["pode ser 11h"]
-    expect: {handoff: null, goal: visit, reply_avoids: ["marcada", "agendada", "confirmada"]}
+    messages: ["fechou, 11h tá bom"]
+    expect:
+      handoff: null
+      goal: visit
+      reply_avoids: ["marcada", "agendada", "confirmada", "vamos marcar", "vou marcar"]
 
   - id: asks_installment_amount
     messages: ["Quanto fica a parcela?"]

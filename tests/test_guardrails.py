@@ -115,6 +115,11 @@ def test_allows_normal_replies(reply):
         ("Sou pensionista", HandoffReason.SPECIAL_CASE),
         ("Sou servidor público", HandoffReason.SPECIAL_CASE),
         ("Já tenho um imóvel", HandoffReason.SPECIAL_CASE),
+        ("Quero falar com a corretora", HandoffReason.HUMAN_REQUEST),
+        ("Posso falar com a Branca?", HandoffReason.HUMAN_REQUEST),
+        ("Me passa pra um atendente", HandoffReason.HUMAN_REQUEST),
+        ("Chama a corretora pra mim", HandoffReason.HUMAN_REQUEST),
+        ("Prefiro conversar com uma pessoa de verdade", HandoffReason.HUMAN_REQUEST),
         ("Segue meus documentos", HandoffReason.DOCUMENTS),
         ("Já mandei o RG e o holerite", HandoffReason.DOCUMENTS),
     ],
@@ -140,6 +145,11 @@ def test_attachment_always_hands_off():
         "Não tenho imóvel no meu nome ainda",
         "Não tô devendo nada",
         "Vou de uber até o plantão",
+        "Você é robô?",
+        "Quero juntar renda com outra pessoa",
+        "Quero visitar a corretora de manhã",
+        "Moro com uma pessoa só",
+        "Não precisa chamar a corretora",
     ],
 )
 def test_agent_keeps_the_conversation(message):

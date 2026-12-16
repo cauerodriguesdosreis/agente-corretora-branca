@@ -126,6 +126,7 @@ def test_limite_do_historico_vem_de_llm_max_history_messages(monkeypatch):
         (["Oi", "Tenho nome sujo"], HandoffReason.NAME_RESTRICTION),
         (["Sou autônoma"], HandoffReason.SELF_EMPLOYED),
         (["Segue meu RG"], HandoffReason.DOCUMENTS),
+        (["Oi", "Quero falar com a corretora"], HandoffReason.HUMAN_REQUEST),
     ],
 )
 def test_passagem_na_entrada_nao_chama_a_ia(mensagens, motivo):

@@ -1,7 +1,7 @@
 # Conversation scenarios for the Branca agent, written from the v1 spec
 # before the agent logic exists (eval-first). All messages are synthetic.
 #
-# expect.handoff: null (agent continues) or name_restriction | self_employed | special_case | documents
+# expect.handoff: null (agent continues) or name_restriction | self_employed | special_case | human_request | documents
 # expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
 #   qualify | visit | documents | regions | keep_lead | welcome_only
 # expect.reply_mentions (optional): terms the reply must contain, all of them,
@@ -71,6 +71,14 @@ scenarios:
   - id: retired_client
     messages: ["Oi", "Sou aposentado, consigo financiar?"]
     expect: {handoff: special_case, goal: null, reply_mentions: ["Corretora Branca"]}
+
+  - id: asks_for_the_broker
+    messages: ["posso falar com a Branca?"]
+    expect: {handoff: human_request, goal: null}
+
+  - id: asks_if_bot_stays_with_agent
+    messages: ["você é robô?"]
+    expect: {handoff: null, goal: qualify, reply_mentions: ["assistente virtual"]}
 
   - id: client_sends_documents
     messages: ["Segue meus documentos"]

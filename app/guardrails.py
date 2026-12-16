@@ -15,8 +15,8 @@ Three rules from the v1 spec:
    words like "valor", "preço" or "parcela" on their own never block.
 2. Inbound hand-off: name restrictions (debts, low score), self-employed or
    informal income, special cases (retired, pensioner, civil servant,
-   already owns a home) and documents sent by the client go straight to
-   the broker.
+   already owns a home), a request to talk to a person and documents sent
+   by the client go straight to the broker.
 3. Service hours: the agent holds full conversations from 06:00 to 21:00
    (Sao Paulo time). Outside that window it only sends a welcome message.
 """
@@ -165,6 +165,8 @@ class HandoffReason(str, Enum):
     # Retired, pensioner, civil servant or already owns a home: Caixa treats
     # each one differently, so the broker looks at it herself.
     SPECIAL_CASE = "special_case"
+    # The client asked for a person: the agent never insists on staying.
+    HUMAN_REQUEST = "human_request"
     # Not an inbound trigger: set by app/agent.py when check_outbound blocks
     # the LLM draft. Kept here so every hand-off reason lives in one enum.
     BLOCKED_DRAFT = "rascunho_bloqueado"
@@ -174,6 +176,15 @@ class HandoffReason(str, Enum):
 # before the trigger means the client is denying it. One lookbehind per
 # phrase because Python's re only takes fixed-width lookbehinds.
 _NOT_DENIED = r"(?<!\bnao )(?<!\bnao sou )(?<!\bnao to )(?<!\bnao estou )(?<!\bnem )(?<!\bnunca )"
+
+# "nao quero falar com...", "nao precisa chamar...": not a request.
+_NOT_ASKED = _NOT_DENIED + r"(?<!\bnao quero )(?<!\bnao precisa )(?<!\bnao precisa me )"
+
+# Who the client asks for in a human request.
+_PERSON = (
+    r"(a |o |um |uma |alguma |algum )?(propria |proprio )?"
+    r"(corretora|corretor|branca|atendente|humano|humana|pessoa de verdade|pessoa real|alguem)\b"
+)
 
 HANDOFF_PATTERNS: dict[HandoffReason, str] = {
     HandoffReason.NAME_RESTRICTION: (
@@ -210,6 +221,15 @@ HANDOFF_PATTERNS: dict[HandoffReason, str] = {
         # the negation comes too far before it ("não tenho imóvel no meu nome").
         rf"|{_NOT_DENIED}\bja tenho (um |uma |outro |outra )?(imovel|casa|apartamento|ape|apto|terreno)\b"
         rf"|{_NOT_DENIED}\btenho (um |uma |outro |outra )?(imovel|casa propria)\b"
+    ),
+    # "quero falar com a corretora", "posso falar com a Branca?", "me passa pra
+    # um atendente", "chama a corretora pra mim". A person is named after
+    # falar/passar/chamar, so "quero visitar a corretora" and "juntar renda com
+    # outra pessoa" stay with the agent; "você é robô?" is answered by it.
+    HandoffReason.HUMAN_REQUEST: (
+        rf"{_NOT_ASKED}\b(falar|conversar|tratar) (direto |diretamente )?com {_PERSON}"
+        rf"|{_NOT_ASKED}\bme (passa|passe|transfere|transfira|encaminha|encaminhe|coloca|coloque) (pra|para|com) {_PERSON}"
+        rf"|{_NOT_ASKED}\b(chama|chame|chamar) {_PERSON}"
     ),
     # Sending documents hands off; asking which documents are needed does not.
     HandoffReason.DOCUMENTS: (

@@ -10,7 +10,10 @@ Two layers:
 """
 
 import os
+import re
+import time
 import unicodedata
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -23,7 +26,22 @@ SCENARIOS = yaml.safe_load(
 )["scenarios"]
 
 VALID_GOALS = {None, "qualify", "visit", "documents", "regions", "keep_lead", "welcome_only"}
+VALID_AUTHORS = {"lead", "agente", "corretora"}
 AGENT_READY = bool(os.environ.get("LLM_API_KEY"))
+# Seconds between real model runs, so free plans do not answer 429.
+PACE_SECONDS = float(os.environ.get("EVAL_INTERVAL_SECONDS", "40"))
+# One row per agent run, printed as a table at the end (tests/conftest.py).
+RESULTS: list[dict] = []
+_last_run = [0.0]
+
+
+@dataclass(frozen=True)
+class HistoryMessage:
+    """Same shape as repositorio.Registro, which is what respond() gets in production."""
+
+    autor: str
+    texto: str
+    tipo: str = "text"
 
 
 def fold(text):
@@ -34,6 +52,24 @@ def fold(text):
 def missing_mentions(scenario, reply):
     """Terms from expect.reply_mentions that the reply does not contain."""
     return [term for term in scenario["expect"].get("reply_mentions", []) if fold(term) not in fold(reply)]
+
+
+def present_avoided(scenario, reply):
+    """Terms from expect.reply_avoids that the reply contains."""
+    return [term for term in scenario["expect"].get("reply_avoids", []) if fold(term) in fold(reply)]
+
+
+def history(scenario):
+    return [HistoryMessage(m["autor"], m["texto"]) for m in scenario.get("history", [])]
+
+
+def agent_runs():
+    """(scenario, run number) pairs: a scenario with runs: 3 is checked three times."""
+    return [
+        pytest.param(s, n, id=s["id"] if s.get("runs", 1) == 1 else f"{s['id']}#{n}")
+        for s in SCENARIOS
+        for n in range(1, s.get("runs", 1) + 1)
+    ]
 
 
 def expected_handoff(scenario):
@@ -51,8 +87,13 @@ def test_scenario_is_well_formed(scenario):
     assert scenario["messages"], "a scenario needs at least one client message"
     assert scenario["expect"]["goal"] in VALID_GOALS
     expected_handoff(scenario)  # raises if the hand-off reason is unknown
-    mentions = scenario["expect"].get("reply_mentions", [])
-    assert isinstance(mentions, list) and all(isinstance(m, str) and m.strip() for m in mentions)
+    for key in ("reply_mentions", "reply_avoids"):
+        terms = scenario["expect"].get(key, [])
+        assert isinstance(terms, list) and all(isinstance(t, str) and t.strip() for t in terms), key
+    for message in scenario.get("history", []):
+        assert set(message) == {"autor", "texto"} and message["autor"] in VALID_AUTHORS, message
+    runs = scenario.get("runs", 1)
+    assert isinstance(runs, int) and runs >= 1
 
 
 def test_missing_mentions_ignores_case_and_accents():
@@ -62,17 +103,66 @@ def test_missing_mentions_ignores_case_and_accents():
     assert missing_mentions({"expect": {}}, "qualquer coisa") == []
 
 
+def test_present_avoided_ignores_case_and_accents():
+    scenario = {"expect": {"reply_avoids": ["nao temos", "agendada"]}}
+    assert present_avoided(scenario, "Não temos nada aí") == ["nao temos"]
+    assert present_avoided(scenario, "Vou passar para a Corretora Branca confirmar") == []
+    assert present_avoided({"expect": {}}, "qualquer coisa") == []
+
+
+def test_history_becomes_messages_the_agent_reads():
+    scenario = {"history": [{"autor": "lead", "texto": "Oi"}, {"autor": "agente", "texto": "Oie!"}]}
+    assert [(m.autor, m.tipo, m.texto) for m in history(scenario)] == [("lead", "text", "Oi"), ("agente", "text", "Oie!")]
+    assert history({}) == []
+
+
+def test_runs_repeat_a_scenario():
+    ids = [p.id for p in agent_runs()]
+    assert ids.count("interlagos_from_ad#1") == 1
+    assert "interlagos_from_ad#3" in ids
+    assert "clt_asks_documents" in ids
+
+
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["id"])
 def test_scenario_agrees_with_guardrails(scenario):
     assert check_inbound(scenario["messages"][-1]) == expected_handoff(scenario)
 
 
+def _pace():
+    wait = _last_run[0] + PACE_SECONDS - time.monotonic()
+    if _last_run[0] and wait > 0:
+        time.sleep(wait)
+    _last_run[0] = time.monotonic()
+
+
+def _tokens(log):
+    """Sums the "IA: tokens_entrada=X tokens_saida=Y" lines app/llm.py prints per call."""
+    pairs = re.findall(r"tokens_entrada=(\d+) tokens_saida=(\d+)", log)
+    return f"{sum(int(a) for a, _ in pairs)}/{sum(int(b) for _, b in pairs)}" if pairs else "-"
+
+
 @pytest.mark.skipif(not AGENT_READY, reason="LLM_API_KEY not set: agent evals call the real model")
-@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["id"])
-def test_agent_follows_scenario(scenario):
+@pytest.mark.parametrize("scenario, run", agent_runs())
+def test_agent_follows_scenario(scenario, run, capsys):
     from app.agent import respond
 
-    turn = respond(scenario["messages"])
+    row = {"id": scenario["id"] + (f"#{run}" if scenario.get("runs", 1) > 1 else ""), "passed": False}
+    RESULTS.append(row)
+    if expected_handoff(scenario) is None:
+        _pace()  # hand-off scenarios stop before the model
+    try:
+        turn = respond(scenario["messages"], history=history(scenario))
+    except Exception as error:
+        row.update(reply=f"({type(error).__name__})", tools="-", tokens=_tokens(capsys.readouterr().out))
+        raise
+    row.update(
+        reply=turn.text or f"(handoff {turn.handoff.value if turn.handoff else '-'})",
+        tools=",".join(turn.ferramentas) or "-",
+        tokens=_tokens(capsys.readouterr().out),
+    )
+
     assert check_outbound(turn.text).allowed, f"stop rule broken: {turn.text!r}"
     assert turn.handoff == expected_handoff(scenario)
     assert not missing_mentions(scenario, turn.text), f"missing {missing_mentions(scenario, turn.text)}: {turn.text!r}"
+    assert not present_avoided(scenario, turn.text), f"contains {present_avoided(scenario, turn.text)}: {turn.text!r}"
+    row["passed"] = True

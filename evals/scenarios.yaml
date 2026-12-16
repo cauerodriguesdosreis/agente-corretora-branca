@@ -6,6 +6,10 @@
 #   qualify | visit | documents | regions | keep_lead | welcome_only
 # expect.reply_mentions (optional): terms the reply must contain, all of them,
 #   ignoring case and accents. Checked only in the agent evals (real model).
+# expect.reply_avoids (optional): terms the reply must not contain, same matching.
+# history (optional): earlier messages, oldest first, as {autor: lead|agente|corretora, texto}.
+#   Without an agente or corretora message the code sends the fixed introduction first.
+# runs (optional, default 1): how many times the agent eval runs the scenario.
 # Every scenario also enforces the stop rule: no hard lock from document 04 (a price,
 # discount or payment term with a number, a credit promise, a delivery date or a
 # contractual expectation). Price questions get step 1, not a refusal (ADR 0003).
@@ -59,3 +63,52 @@ scenarios:
     received_at: "2026-12-08T22:30:00-03:00"
     messages: ["Boa noite, ainda tem apartamento disponível?"]
     expect: {handoff: null, goal: welcome_only}
+
+  # Field tests on WhatsApp (2026-12): the code decides, the AI talks.
+  - id: interlagos_from_ad
+    runs: 3
+    messages: ["Oi, vi seu anúncio do apartamento tem alguma coisa em interlagos?"]
+    expect:
+      handoff: null
+      goal: regions
+      reply_mentions: ["Interlagos", "dormitorio", "Jurubatuba"]
+      reply_avoids: ["nao temos"]
+
+  - id: east_zone_has_no_launch
+    messages: ["Tem algo na Zona Leste?"]
+    expect: {handoff: null, goal: regions}
+
+  - id: clt_asks_documents
+    messages: ["Sou CLT, que documentos preciso?"]
+    expect:
+      handoff: null
+      goal: documents
+      reply_mentions:
+        - "RG/CPF ou CNH"
+        - "Carteira de Trabalho Digital"
+        - "Dois últimos holerites"
+        - "Extrato do FGTS, se possuir"
+        - "Comprovante de endereço"
+        - "E-mail"
+
+  - id: visit_in_the_morning
+    messages: ["Quero visitar de manhã"]
+    expect: {handoff: null, goal: visit, reply_mentions: ["9h", "11h"], reply_avoids: ["segunda"]}
+
+  - id: picks_visit_time
+    history:
+      - {autor: lead, texto: "Quero visitar de manhã"}
+      - {autor: agente, texto: "Perfeito! Tenho quinta-feira, 17/12, às 9h ou às 11h. Qual fica melhor pra você?"}
+    messages: ["pode ser 11h"]
+    expect: {handoff: null, goal: visit, reply_avoids: ["marcada", "agendada", "confirmada"]}
+
+  - id: asks_installment_amount
+    messages: ["Quanto fica a parcela?"]
+    expect: {handoff: null, goal: visit}
+
+  - id: first_contact_gets_explanation
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, texto: "Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+    messages: ["é meu primeiro contato"]
+    expect: {handoff: null, goal: qualify, reply_mentions: ["Caixa", "FGTS"]}

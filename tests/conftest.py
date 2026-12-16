@@ -40,3 +40,21 @@ def evento(exemplo):
         return ev
 
     return montar
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Tabela dos evals com a IA de verdade: só aparece quando eles rodaram."""
+    from tests.test_evals import RESULTS
+
+    if not RESULTS:
+        return
+    escrever = terminalreporter.write_line
+    terminalreporter.section("evals do agente")
+    escrever("| cenário | passou | resposta | ferramentas | tokens (entrada/saída) |")
+    escrever("|---|---|---|---|---|")
+    for linha in RESULTS:
+        resposta = linha.get("reply", "").replace("|", "\\|").replace("\n", " ⏎ ")
+        escrever(
+            f"| {linha['id']} | {'sim' if linha['passed'] else 'NÃO'} | {resposta} "
+            f"| {linha.get('tools', '-')} | {linha.get('tokens', '-')} |"
+        )

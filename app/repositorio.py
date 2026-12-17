@@ -12,6 +12,7 @@ from enum import Enum
 import psycopg
 from psycopg.types.json import Jsonb
 
+from app.controle import Comando
 from app.eventos import TIPO_REACAO, Mensagem
 
 
@@ -151,6 +152,99 @@ def salvar_mensagem(
                 (mensagem.telefone,),
             )
     return Resultado.SALVA
+
+
+# --- kill switch (ADR 0007) -------------------------------------------------
+
+AVISO_SEM_CONTROLE = (
+    "controle_agente sem a linha: o agente conta como desligado. "
+    "Rode python scripts/criar_tabelas.py"
+)
+
+
+@dataclass(frozen=True)
+class Controle:
+    ligado: bool
+    # Quando o estado mudou por último.
+    desde: datetime
+    # Só no LIGAR que religou: conversas com o agente cuja última mensagem é
+    # do lead e chegou depois do desligamento. Ninguém respondeu a elas.
+    pendentes: int = 0
+
+
+def comandar(comando: Comando, telefone: str, wamid: str) -> Controle | None:
+    """Abre uma conexão, aplica o comando e fecha. É o que o webhook chama."""
+    with conectar() as conexao:
+        return aplicar_comando(conexao, comando, telefone, wamid)
+
+
+def aplicar_comando(
+    conexao: psycopg.Connection, comando: Comando, telefone: str, wamid: str
+) -> Controle | None:
+    """Aplica PARAR, LIGAR ou STATUS e devolve o estado depois dele.
+
+    None quando o wamid é o do último comando: a YCloud reenviou o evento, e
+    nada muda nem é confirmado de novo. Comando que não muda nada (PARAR com
+    o agente já desligado) mantém o "desde" e quem desligou.
+    """
+    with conexao.transaction():
+        linha = _controle_travado(conexao)
+        if linha is None:
+            # Sem a linha o agente já contava como desligado; criá-la assim
+            # deixa o comando valer em vez de falhar, e o aviso fica no log.
+            print(AVISO_SEM_CONTROLE)
+            conexao.execute(
+                "INSERT INTO controle_agente (id, agente_ligado) VALUES (1, false) "
+                "ON CONFLICT (id) DO NOTHING"
+            )
+            linha = _controle_travado(conexao)
+        ligado, desde, ultimo_wamid = linha
+        if ultimo_wamid == wamid:
+            return None
+
+        novo = {Comando.PARAR: False, Comando.LIGAR: True}.get(comando, ligado)
+        pendentes = 0
+        if novo and not ligado:
+            pendentes = _pendentes_desde(conexao, desde)
+        # No SET, agente_ligado é o valor antigo: só a troca de estado muda
+        # atualizado_em e atualizado_por.
+        ligado, desde = conexao.execute(
+            """
+            UPDATE controle_agente SET
+                agente_ligado = %(novo)s,
+                atualizado_em = CASE WHEN agente_ligado <> %(novo)s THEN now() ELSE atualizado_em END,
+                atualizado_por = CASE WHEN agente_ligado <> %(novo)s THEN %(telefone)s ELSE atualizado_por END,
+                ultimo_comando_wamid = %(wamid)s
+            WHERE id = 1
+            RETURNING agente_ligado, atualizado_em
+            """,
+            {"novo": novo, "telefone": telefone, "wamid": wamid},
+        ).fetchone()
+    return Controle(ligado=ligado, desde=desde, pendentes=pendentes)
+
+
+def _controle_travado(conexao: psycopg.Connection):
+    # FOR UPDATE: dois comandos ao mesmo tempo aplicam um depois do outro.
+    return conexao.execute(
+        "SELECT agente_ligado, atualizado_em, ultimo_comando_wamid "
+        "FROM controle_agente WHERE id = 1 FOR UPDATE"
+    ).fetchone()
+
+
+def _pendentes_desde(conexao: psycopg.Connection, desde: datetime) -> int:
+    # Última mensagem por ordem de gravação e sem reação, como em situacao().
+    return conexao.execute(
+        """
+        SELECT count(*) FROM conversas AS c
+        CROSS JOIN LATERAL (
+            SELECT autor, recebida_em FROM mensagens AS m
+            WHERE m.telefone = c.telefone AND m.tipo <> %s
+            ORDER BY m.id DESC LIMIT 1
+        ) AS ultima
+        WHERE c.estado = 'agente' AND ultima.autor = 'lead' AND ultima.recebida_em > %s
+        """,
+        (TIPO_REACAO, desde),
+    ).fetchone()[0]
 
 
 def estado_da_conversa(conexao: psycopg.Connection, telefone: str) -> str | None:

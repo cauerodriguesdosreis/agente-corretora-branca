@@ -19,6 +19,9 @@ Variáveis de ambiente (lidas por ler_configuracao):
   - producao: grava e responde a todos os elegíveis.
 - NUMEROS_LIBERADOS: números em E.164 separados por vírgula
   (ex.: +5511999998888,+5521988887777).
+- ALERTA_NUMERO: número da corretora que recebe os alertas (app/alerta.py).
+  Aqui ele importa porque pode mandar os comandos do kill switch
+  (app/controle.py), como os NUMEROS_LIBERADOS.
 """
 
 import os
@@ -53,6 +56,7 @@ class Decisao(str, Enum):
 class Configuracao:
     modo: Literal["teste", "observacao", "producao"] = "teste"
     numeros_liberados: frozenset[str] = frozenset()
+    alerta_numero: str | None = None
 
     def __post_init__(self):
         # Guarda os números já na forma de comparação (ver _chave), seja qual
@@ -60,6 +64,8 @@ class Configuracao:
         object.__setattr__(
             self, "numeros_liberados", frozenset(_chave(n) for n in self.numeros_liberados)
         )
+        if self.alerta_numero is not None:
+            object.__setattr__(self, "alerta_numero", _chave(self.alerta_numero))
 
 
 def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> Configuracao:
@@ -91,7 +97,19 @@ def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> Configuracao:
             )
         numeros.add(numero)
 
-    return Configuracao(modo=modo, numeros_liberados=frozenset(numeros))
+    return Configuracao(
+        modo=modo,
+        numeros_liberados=frozenset(numeros),
+        alerta_numero=_numero_opcional(ambiente, "ALERTA_NUMERO"),
+    )
+
+
+def _numero_opcional(ambiente: Mapping[str, str], nome: str) -> str | None:
+    """Número de uma variável opcional; vazia vira None, fora do E.164 derruba a subida."""
+    numero = (ambiente.get(nome) or "").strip() or None
+    if numero is not None and not _E164.fullmatch(numero):
+        raise RuntimeError(f"{nome} deve estar em E.164 (ex.: +5511912345678)")
+    return numero
 
 
 def decidir(mensagem: Mensagem, config: Configuracao) -> Decisao:
@@ -130,6 +148,17 @@ def pode_responder(telefone: str, config: Configuracao) -> bool:
     responde é a corretora, como antes do agente.
     """
     return config.modo == "producao" or _chave(telefone) in config.numeros_liberados
+
+
+def pode_comandar(telefone: str, config: Configuracao) -> bool:
+    """True quando esse número pode mandar os comandos do kill switch.
+
+    ALERTA_NUMERO é a corretora; NUMEROS_LIBERADOS são quem testa o agente.
+    Vale em qualquer modo: desligar o agente não pode depender de ele estar
+    em produção.
+    """
+    chave = _chave(telefone)
+    return chave in config.numeros_liberados or chave == config.alerta_numero
 
 
 def veio_de_anuncio(referral: dict[str, Any] | None) -> bool:

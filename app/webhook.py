@@ -7,7 +7,8 @@ import time
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
-from app import atendimento, repositorio
+from app import atendimento, controle, repositorio, ycloud
+from app.controle import Comando
 from app.elegibilidade import Decisao, decidir, ler_configuracao, mascarar, pode_responder
 from app.eventos import TIPO_REACAO, Mensagem, ler_evento
 from app.repositorio import Resultado
@@ -62,10 +63,17 @@ async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTa
         print(f"Evento ignorado: {tipo}")
         return Response(status_code=200)
 
-    # Trava do número principal (ADR 0006), antes de qualquer gravação. A
-    # configuração já foi validada na subida; ler de novo a cada evento custa
-    # nada e deixa os testes trocarem o modo com monkeypatch.
+    # A configuração já foi validada na subida; ler de novo a cada evento
+    # custa nada e deixa os testes trocarem o modo com monkeypatch.
     config = ler_configuracao()
+
+    # Kill switch (ADR 0007), antes da trava de elegibilidade: vale em
+    # qualquer modo e não grava lead, conversa nem mensagem.
+    comando = controle.comando_autorizado(mensagem, config)
+    if comando is not None:
+        return await _comando(comando, mensagem, background_tasks)
+
+    # Trava do número principal (ADR 0006), antes de qualquer gravação.
     decisao = decidir(mensagem, config)
     if decisao is Decisao.IGNORAR:
         return _nao_elegivel(evento["type"], mensagem)
@@ -97,6 +105,30 @@ async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTa
     ):
         background_tasks.add_task(atendimento.processar, mensagem)
     return Response(status_code=200)
+
+
+async def _comando(comando: Comando, mensagem: Mensagem, background_tasks: BackgroundTasks) -> Response:
+    numero = mascarar(mensagem.telefone)
+    # Erro no banco vira 500, como na gravação: a YCloud reenvia, e o wamid
+    # guardado no controle impede que o reenvio aplique duas vezes.
+    estado = await asyncio.to_thread(repositorio.comandar, comando, mensagem.telefone, mensagem.wamid)
+    if estado is None:
+        print(f"Comando repetido, ignorado: {comando.value} {numero}")
+        return Response(status_code=200)
+    print(f"Comando aplicado: {comando.value} {numero}")
+    texto = controle.confirmacao(comando, estado.ligado, estado.desde, estado.pendentes)
+    # Depois do 200, como o atendimento: o envio leva segundos.
+    background_tasks.add_task(_confirmar, mensagem, texto, comando)
+    return Response(status_code=200)
+
+
+async def _confirmar(mensagem: Mensagem, texto: str, comando: Comando) -> None:
+    # Sai do número que recebeu o comando, para a resposta cair na mesma
+    # conversa. Não é gravada: quem mandou não é lead.
+    try:
+        await ycloud.enviar_texto(mensagem.telefone, texto, remetente=mensagem.numero_empresa)
+    except Exception as erro:
+        print(f"Falha na confirmação do comando: {comando.value} {type(erro).__name__} {mascarar(mensagem.telefone)}")
 
 
 def _nao_elegivel(tipo_evento: str, mensagem: Mensagem) -> Response:

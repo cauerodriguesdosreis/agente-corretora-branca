@@ -48,6 +48,10 @@ class Mensagem:
     # Usamos ela, e não a hora de chegada do webhook, porque a YCloud reenvia
     # eventos que falharam e um reenvio atrasado bagunçaria a ordem da conversa.
     recebida_em: datetime | None
+    # Número da corretora nessa mensagem: "to" na do lead, "from" no eco. A
+    # resposta a um comando (app/controle.py) sai dele, porque o comando pode
+    # chegar no número principal ou no de ALERTA_REMETENTE.
+    numero_empresa: str | None = None
 
 
 def ler_evento(evento: Any) -> Mensagem | None:
@@ -63,11 +67,11 @@ def ler_evento(evento: Any) -> Mensagem | None:
     if tipo_evento == MENSAGEM_DO_LEAD:
         dados = evento.get("whatsappInboundMessage")
         autor = "lead"
-        campo_do_lead = "from"  # o lead escreveu: o número dele vem em "from"
+        campo_do_lead, campo_da_empresa = "from", "to"  # o lead escreveu: o número dele vem em "from"
     elif tipo_evento == ECO_DA_CORRETORA:
         dados = evento.get("whatsappMessage")
         autor = "corretora"
-        campo_do_lead = "to"  # a corretora escreveu: o lead é o destinatário
+        campo_do_lead, campo_da_empresa = "to", "from"  # a corretora escreveu: o lead é o destinatário
     else:
         return None
 
@@ -95,6 +99,7 @@ def ler_evento(evento: Any) -> Mensagem | None:
         nome=perfil.get("name") or None,
         origem_anuncio=referral if isinstance(referral, dict) and referral else None,
         recebida_em=_data(dados.get("sendTime")),
+        numero_empresa=dados.get(campo_da_empresa) or None,
     )
 
 

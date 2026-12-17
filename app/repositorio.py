@@ -409,6 +409,28 @@ def atualizar_lead(
     return list(valores)
 
 
+def registrar_turno(conexao: psycopg.Connection, telefone: str, consumo, resultado: str, custo: float | None) -> None:
+    """Grava a linha do turno (app/metricas.py): só números, nomes de ferramentas e o resultado."""
+    conexao.execute(
+        """
+        INSERT INTO turnos (telefone, modelo, chamadas_ia, tokens_entrada, tokens_saida,
+                            latencia_ms, ferramentas, resultado, custo_estimado)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            telefone,
+            consumo.modelo,
+            consumo.chamadas,
+            consumo.tokens_entrada,
+            consumo.tokens_saida,
+            consumo.latencia_ms,
+            list(consumo.ferramentas),
+            resultado,
+            custo,
+        ),
+    )
+
+
 def nome_do_lead(conexao: psycopg.Connection, telefone: str) -> str | None:
     """Nome do perfil do WhatsApp do lead, se ele tiver."""
     linha = conexao.execute("SELECT nome FROM leads WHERE telefone = %s", (telefone,)).fetchone()

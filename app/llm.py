@@ -28,6 +28,8 @@ import httpx2
 import openai
 from openai import OpenAI
 
+from app import metricas
+
 TEMPERATURA = 0.3
 # Até 3 balões de uma ou duas frases cabem em ~300 tokens; os outros ~200
 # são para o raciocínio de um modelo que pensa com esforço "medium" (a lista
@@ -173,6 +175,7 @@ class ClienteChat:
                 extras["tool_choice"] = escolha_ferramenta
 
         inicio = time.perf_counter()
+        uso = None
         try:
             resposta = self._cliente.chat.completions.create(
                 model=self._model,
@@ -181,14 +184,23 @@ class ClienteChat:
                 max_completion_tokens=MAX_TOKENS_SAIDA,
                 **extras,
             )
+            uso = resposta.usage
         except openai.RateLimitError as erro:
             raise LimiteDoProvedor("limite_de_requisicoes", erro.status_code, len(mensagens)) from None
         except openai.APIStatusError as erro:
             if _grande_demais(erro):
                 raise LimiteDoProvedor("pedido_grande_demais", erro.status_code, len(mensagens)) from None
             raise
-        latencia_ms = round((time.perf_counter() - inicio) * 1000)
-        uso = resposta.usage
+        finally:
+            latencia_ms = round((time.perf_counter() - inicio) * 1000)
+            # Também na falha: a chamada recusada conta no turno, com os
+            # tokens que o provedor informar (nenhum, se recusou).
+            metricas.anotar_chamada(
+                self._model,
+                getattr(uso, "prompt_tokens", None) or 0,
+                getattr(uso, "completion_tokens", None) or 0,
+                latencia_ms,
+            )
         # Só números: o texto da conversa nunca vai para os logs do Render.
         print(
             f"IA: tokens_entrada={uso.prompt_tokens if uso else '?'} "

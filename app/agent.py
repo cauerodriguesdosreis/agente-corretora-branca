@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-from app import ferramentas
+from app import ferramentas, metricas
 from app import llm as llm_modulo
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
 from app.prompts import CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
@@ -248,6 +248,7 @@ def _executar(chamada: Any, conversa: _Conversa) -> str:
     if ferramentas.nao_encontrou(resultado):
         rotulo += ":vazio"
     conversa.nomes.append(rotulo)
+    metricas.anotar_ferramenta(rotulo)
     # Chamada mais nova vence campo a campo: o lead corrigiu o que disse.
     conversa.lead.update(ferramentas.dados_do_lead(nome, resultado) or {})
     return resultado

@@ -95,3 +95,79 @@ CREATE TABLE IF NOT EXISTS controle_agente (
 -- como desligado (app/repositorio.py).
 INSERT INTO controle_agente (id, agente_ligado) VALUES (1, true)
 ON CONFLICT (id) DO NOTHING;
+
+-- Uma linha por turno do atendimento (app/metricas.py): cada vez que o agente
+-- chega à IA ou passa a conversa na entrada. Nenhum texto de mensagem.
+-- chamadas_ia e os tokens somam todas as chamadas do turno, inclusive a
+-- recusada por limite; latencia_ms é a soma das chamadas à IA.
+-- custo_estimado: tokens vezes LLM_PRICE_*_PER_MILLION da hora do turno;
+-- nulo sem as variáveis.
+-- descartado: a IA respondeu, mas nada saiu (mensagem mais nova, corretora
+-- assumiu ou agente desligado).
+CREATE TABLE IF NOT EXISTS turnos (
+    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    telefone       TEXT NOT NULL REFERENCES leads (telefone),
+    criado_em      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    modelo         TEXT,
+    chamadas_ia    INTEGER NOT NULL DEFAULT 0,
+    tokens_entrada INTEGER NOT NULL DEFAULT 0,
+    tokens_saida   INTEGER NOT NULL DEFAULT 0,
+    latencia_ms    INTEGER NOT NULL DEFAULT 0,
+    ferramentas    TEXT[] NOT NULL DEFAULT '{}',
+    resultado      TEXT NOT NULL
+        CHECK (resultado IN ('respondeu', 'passou', 'limite_do_provedor', 'erro', 'descartado')),
+    custo_estimado NUMERIC(12, 6)
+);
+
+CREATE INDEX IF NOT EXISTS turnos_telefone_criado_em ON turnos (telefone, criado_em);
+
+-- Segundos entre inicio e fim contando só das 6h às 21h de São Paulo, o
+-- horário em que o agente responde (app/guardrails.py). Todo dia da semana.
+-- STRICT: sem fim (conversa ainda sem resposta), nulo, e não zero.
+CREATE OR REPLACE FUNCTION segundos_no_horario(inicio TIMESTAMPTZ, fim TIMESTAMPTZ)
+RETURNS NUMERIC LANGUAGE sql STABLE STRICT AS $$
+    SELECT COALESCE(sum(GREATEST(0, EXTRACT(EPOCH FROM
+               LEAST(fim, (dia::date + TIME '21:00') AT TIME ZONE 'America/Sao_Paulo')
+             - GREATEST(inicio, (dia::date + TIME '06:00') AT TIME ZONE 'America/Sao_Paulo')))), 0)
+    FROM generate_series(
+        (inicio AT TIME ZONE 'America/Sao_Paulo')::date::timestamp,
+        (fim AT TIME ZONE 'America/Sao_Paulo')::date::timestamp,
+        INTERVAL '1 day'
+    ) AS dia
+$$;
+
+-- Métricas por conversa. 1ª resposta: a primeira mensagem do agente ou da
+-- corretora depois da primeira do lead. Do agente, só a enviada das 6h às
+-- 21h: fora disso ele só manda a boas-vindas automática, que não é resposta.
+-- O tempo até ela conta só os segundos dentro do horário.
+CREATE OR REPLACE VIEW metricas_conversas AS
+SELECT
+    c.telefone,
+    c.estado,
+    c.motivo_passagem,
+    count(t.id)                                             AS turnos,
+    COALESCE(sum(t.chamadas_ia), 0)                         AS chamadas_ia,
+    COALESCE(sum(t.tokens_entrada), 0)                      AS tokens_entrada,
+    COALESCE(sum(t.tokens_saida), 0)                        AS tokens_saida,
+    sum(t.custo_estimado)                                   AS custo_estimado,
+    round(avg(t.latencia_ms) FILTER (WHERE t.chamadas_ia > 0)) AS latencia_media_ms,
+    p.primeira_do_lead,
+    r.primeira_resposta,
+    round(segundos_no_horario(p.primeira_do_lead, r.primeira_resposta)) AS segundos_ate_primeira_resposta
+FROM conversas AS c
+CROSS JOIN LATERAL (
+    SELECT min(m.recebida_em) AS primeira_do_lead
+    FROM mensagens AS m
+    WHERE m.telefone = c.telefone AND m.autor = 'lead' AND m.tipo <> 'reaction'
+) AS p
+CROSS JOIN LATERAL (
+    SELECT min(m.recebida_em) AS primeira_resposta
+    FROM mensagens AS m
+    WHERE m.telefone = c.telefone AND m.autor <> 'lead' AND m.tipo <> 'reaction'
+      AND m.recebida_em >= p.primeira_do_lead
+      AND (m.autor = 'corretora'
+           OR ((m.recebida_em AT TIME ZONE 'America/Sao_Paulo')::time >= TIME '06:00'
+               AND (m.recebida_em AT TIME ZONE 'America/Sao_Paulo')::time < TIME '21:00'))
+) AS r
+LEFT JOIN turnos AS t ON t.telefone = c.telefone
+GROUP BY c.telefone, c.estado, c.motivo_passagem, p.primeira_do_lead, r.primeira_resposta;

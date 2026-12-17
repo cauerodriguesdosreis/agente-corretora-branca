@@ -9,6 +9,8 @@ import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
+import psycopg.rows
+
 import psycopg
 import pytest
 
@@ -27,6 +29,7 @@ from app.repositorio import (
     nome_do_lead,
     passar_para_corretora,
     registrar_envio,
+    registrar_turno,
     salvar_mensagem,
     situacao,
     ultimas_mensagens,
@@ -43,14 +46,15 @@ TABELAS = ("leads", "mensagens", "conversas")
 def banco():
     with conectar(URL) as conexao:
         # Recria do zero para testar sempre o schema.sql atual.
-        conexao.execute("DROP TABLE IF EXISTS mensagens, conversas, leads, controle_agente")
+        # CASCADE leva junto a view metricas_conversas.
+        conexao.execute("DROP TABLE IF EXISTS turnos, mensagens, conversas, leads, controle_agente CASCADE")
         aplicar_schema(conexao)
         yield conexao
 
 
 @pytest.fixture
 def conexao(banco):
-    banco.execute("TRUNCATE mensagens, conversas, leads, controle_agente")
+    banco.execute("TRUNCATE turnos, mensagens, conversas, leads, controle_agente")
     aplicar_schema(banco)  # volta a linha do controle_agente, ligada
     return banco
 
@@ -530,3 +534,116 @@ def test_campo_fora_da_ficha_nunca_vira_coluna(conexao, campos):
 def test_status_fora_da_lista_e_recusado(conexao):
     with pytest.raises(ValueError, match="status deve ser"):
         atualizar_lead(conexao, "+5511000000000", status="vip")
+
+
+# --- métricas: tabela turnos e view metricas_conversas --------------------------------
+
+from app.guardrails import SAO_PAULO  # noqa: E402
+from app.metricas import Consumo  # noqa: E402
+
+LEAD_METRICAS = "+5511999990002"
+
+
+def conversa_com(conexao, *mensagens, telefone=LEAD_METRICAS):
+    """Lead, conversa e mensagens (autor, quando em São Paulo, tipo opcional) direto no banco."""
+    conexao.execute("INSERT INTO leads (telefone) VALUES (%s)", (telefone,))
+    conexao.execute("INSERT INTO conversas (telefone, estado) VALUES (%s, 'agente')", (telefone,))
+    for i, (autor, quando, *tipo) in enumerate(mensagens):
+        conexao.execute(
+            "INSERT INTO mensagens (wamid, telefone, autor, tipo, recebida_em) VALUES (%s, %s, %s, %s, %s)",
+            (f"wamid.{telefone}.{i}", telefone, autor, tipo[0] if tipo else "text", quando),
+        )
+
+
+def sp(dia, hora, minuto=0):
+    return datetime(2026, 12, dia, hora, minuto, tzinfo=SAO_PAULO)
+
+
+def metricas_de(conexao, telefone=LEAD_METRICAS):
+    with conexao.cursor(row_factory=psycopg.rows.dict_row) as cursor:
+        return cursor.execute("SELECT * FROM metricas_conversas WHERE telefone = %s", (telefone,)).fetchone()
+
+
+def test_turnos_somam_na_view_por_conversa(conexao):
+    conversa_com(conexao, ("lead", sp(14, 10)), ("agente", sp(14, 10, 1)))
+    registrar_turno(conexao, LEAD_METRICAS, Consumo("modelo-x", 2, 3000, 100, 600, ["consultar_regioes"]), "respondeu", 0.00051)
+    registrar_turno(conexao, LEAD_METRICAS, Consumo("modelo-x", 1, 1000, 0, 200), "limite_do_provedor", 0.00015)
+    # Turno sem IA (passagem de entrada) não puxa a latência média para baixo.
+    registrar_turno(conexao, LEAD_METRICAS, Consumo(), "passou", None)
+    passar_para_corretora(conexao, LEAD_METRICAS, "special_case")
+
+    linha = metricas_de(conexao)
+    assert (linha["turnos"], linha["chamadas_ia"], linha["tokens_entrada"], linha["tokens_saida"]) == (3, 3, 4000, 100)
+    assert float(linha["custo_estimado"]) == pytest.approx(0.00066)
+    assert linha["latencia_media_ms"] == 400
+    assert linha["motivo_passagem"] == "special_case"
+
+    ferramentas, data = conexao.execute(
+        "SELECT ferramentas, criado_em FROM turnos WHERE resultado = 'respondeu'"
+    ).fetchone()
+    assert ferramentas == ["consultar_regioes"] and data is not None
+
+
+def test_sem_precos_o_custo_da_conversa_e_nulo(conexao):
+    conversa_com(conexao, ("lead", sp(14, 10)))
+    registrar_turno(conexao, LEAD_METRICAS, Consumo("modelo-x", 1, 1000, 50, 300), "respondeu", None)
+
+    assert metricas_de(conexao)["custo_estimado"] is None
+
+
+def test_resultado_fora_da_lista_e_recusado(conexao):
+    conversa_com(conexao, ("lead", sp(14, 10)))
+    with pytest.raises(psycopg.errors.CheckViolation), conexao.transaction():
+        registrar_turno(conexao, LEAD_METRICAS, Consumo(), "talvez", None)
+
+
+def test_conversa_sem_turno_aparece_zerada(conexao):
+    conversa_com(conexao, ("lead", sp(14, 10)))
+
+    linha = metricas_de(conexao)
+    assert (linha["turnos"], linha["tokens_entrada"], linha["latencia_media_ms"]) == (0, 0, None)
+    # Ainda sem resposta: nulo, e não zero.
+    assert linha["primeira_resposta"] is None and linha["segundos_ate_primeira_resposta"] is None
+
+
+def test_primeira_resposta_dentro_do_horario(conexao):
+    conversa_com(conexao, ("lead", sp(14, 10)), ("lead", sp(14, 10, 1)), ("agente", sp(14, 10, 2)), ("agente", sp(14, 11)))
+
+    assert metricas_de(conexao)["segundos_ate_primeira_resposta"] == 120
+
+
+def test_tempo_ate_a_primeira_resposta_conta_so_das_6h_as_21h(conexao):
+    # 20h50 até 21h (600 s) mais 6h até 6h05 (300 s); a noite não conta. A
+    # boas-vindas das 22h é automática e não é a 1ª resposta.
+    conversa_com(conexao, ("lead", sp(14, 20, 50)), ("agente", sp(14, 22)), ("agente", sp(15, 6, 5)))
+
+    linha = metricas_de(conexao)
+    assert linha["primeira_resposta"] == sp(15, 6, 5)
+    assert linha["segundos_ate_primeira_resposta"] == 900
+
+
+def test_lead_da_madrugada_respondido_as_6h_conta_zero(conexao):
+    conversa_com(conexao, ("lead", sp(14, 2)), ("agente", sp(14, 6)))
+
+    assert metricas_de(conexao)["segundos_ate_primeira_resposta"] == 0
+
+
+def test_resposta_da_corretora_de_noite_conta_e_reacao_nao(conexao):
+    conversa_com(
+        conexao,
+        ("lead", sp(14, 20, 58)),
+        ("corretora", sp(14, 21, 30), "reaction"),
+        ("corretora", sp(14, 22)),
+        ("agente", sp(15, 7)),
+    )
+
+    linha = metricas_de(conexao)
+    assert linha["primeira_resposta"] == sp(14, 22)
+    assert linha["segundos_ate_primeira_resposta"] == 120
+
+
+def test_varios_dias_somam_so_as_janelas(conexao):
+    # Sexta 20h até segunda 7h: 1 h + 15 h (sábado) + 15 h (domingo) + 1 h.
+    conversa_com(conexao, ("lead", sp(11, 20)), ("agente", sp(14, 7)))
+
+    assert metricas_de(conexao)["segundos_ate_primeira_resposta"] == 32 * 3600

@@ -61,6 +61,8 @@ class BancoFalso:
         self.ligado = True  # controle_agente
         self.fichas: list[tuple] = []
         self.falhar_na_ficha = False
+        self.turnos: list[dict] = []
+        self.falhar_no_turno = False
 
     def executar(self, funcao, *args):
         return getattr(self, funcao.__name__)(*args)
@@ -89,6 +91,22 @@ class BancoFalso:
 
     def registrar_envio(self, telefone, wamid, texto):
         self.linhas.append(Linha(telefone, wamid, "agente", "text", texto, self.relogio))
+
+    def registrar_turno(self, telefone, consumo, resultado, custo):
+        if self.falhar_no_turno:
+            raise RuntimeError("banco fora do ar")
+        self.turnos.append(
+            {
+                "telefone": telefone,
+                "modelo": consumo.modelo,
+                "chamadas": consumo.chamadas,
+                "tokens": (consumo.tokens_entrada, consumo.tokens_saida),
+                "latencia_ms": consumo.latencia_ms,
+                "ferramentas": list(consumo.ferramentas),
+                "resultado": resultado,
+                "custo": custo,
+            }
+        )
 
     def atualizar_lead(self, telefone, campos, status, motivo_nutricao):
         if self.falhar_na_ficha:
@@ -784,3 +802,179 @@ async def test_passagem_que_nao_aconteceu_nao_muda_o_status(banco, ia, envio, at
     await atender(banco.gravar_do_lead("Meu nome está sujo"))
 
     assert banco.fichas == []
+
+
+# --- métricas do turno (log estruturado) -----------------------------------------------
+
+
+class IAQueMede:
+    """Anota o consumo como o app/llm.py de verdade: uma linha por chamada."""
+
+    def __init__(self, *respostas, erro=None):
+        self.respostas = list(respostas)
+        self.erro = erro
+        self.chamadas = 0
+
+    def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+        from app import metricas
+
+        self.chamadas += 1
+        if self.erro is not None:
+            metricas.anotar_chamada("modelo-x", 0, 0, 20)
+            raise self.erro
+        metricas.anotar_chamada("modelo-x", 1000 * self.chamadas, 50, 300)
+        return self.respostas[min(self.chamadas, len(self.respostas)) - 1]
+
+
+def consulta_regioes():
+    chamada = SimpleNamespace(id="1", type="function", function=SimpleNamespace(name="consultar_regioes", arguments="{}"))
+    return SimpleNamespace(content=None, tool_calls=[chamada])
+
+
+def ja_conversando(banco):
+    banco.gravar_do_lead("Oi")
+    banco.registrar_envio(LEAD, "wamid.antes", "Você já fez análise de crédito?")
+
+
+async def test_turno_soma_todas_as_chamadas_a_ia(banco, envio, capsys, monkeypatch):
+    monkeypatch.setenv("LLM_PRICE_INPUT_PER_MILLION", "0.15")
+    monkeypatch.setenv("LLM_PRICE_OUTPUT_PER_MILLION", "0.60")
+    ja_conversando(banco)
+    ia = IAQueMede(consulta_regioes(), SimpleNamespace(content="Tem sim em Interlagos! 😊", tool_calls=None))
+
+    await processar(banco.gravar_do_lead("Tem algo em Interlagos?"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert banco.turnos == [
+        {
+            "telefone": LEAD,
+            "modelo": "modelo-x",
+            "chamadas": 2,
+            "tokens": (3000, 100),
+            "latencia_ms": 600,
+            "ferramentas": ["consultar_regioes"],
+            "resultado": "respondeu",
+            "custo": pytest.approx(0.00051),
+        }
+    ]
+    log = capsys.readouterr().out
+    assert (
+        "Turno: resultado=respondeu modelo=modelo-x chamadas_ia=2 tokens_entrada=3000 tokens_saida=100 "
+        f"latencia_ms=600 ferramentas=consultar_regioes custo=0.000510 {NUMERO_MASCARADO}"
+    ) in log
+
+
+async def test_sem_precos_o_custo_do_turno_e_nulo(banco, envio, capsys, monkeypatch):
+    monkeypatch.delenv("LLM_PRICE_INPUT_PER_MILLION", raising=False)
+    monkeypatch.delenv("LLM_PRICE_OUTPUT_PER_MILLION", raising=False)
+    ja_conversando(banco)
+    ia = IAQueMede(SimpleNamespace(content="Perfeito!", tool_calls=None))
+
+    await processar(banco.gravar_do_lead("Primeiro contato"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert banco.turnos[0]["custo"] is None
+    assert "ferramentas=- custo=-" in capsys.readouterr().out
+
+
+async def test_log_do_turno_nao_leva_texto_nem_valores(banco, envio, capsys):
+    ja_conversando(banco)
+    registro = SimpleNamespace(
+        content="Perfeito!",
+        tool_calls=[SimpleNamespace(id="r", type="function", function=SimpleNamespace(name="registrar_lead", arguments='{"renda_bruta": 4321}'))],
+    )
+
+    await processar(banco.gravar_do_lead("Ganho 4321 no Grajaú"), espera=0, llm=IAQueMede(registro), enviar=envio, agora=lambda: DE_DIA)
+
+    linha = next(l for l in capsys.readouterr().out.splitlines() if l.startswith("Turno:"))
+    assert "ferramentas=registrar_lead" in linha
+    assert "4321" not in linha and "Grajaú" not in linha and "Perfeito" not in linha
+    assert LEAD not in linha and NUMERO_MASCARADO in linha
+
+
+async def test_limite_do_provedor_registra_o_turno(banco, envio):
+    from app.llm import LimiteDoProvedor
+
+    ia = IAQueMede(erro=LimiteDoProvedor("limite_de_requisicoes", 429, 2))
+
+    await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert envio.enviados == []
+    (turno,) = banco.turnos
+    assert (turno["resultado"], turno["chamadas"], turno["tokens"], turno["modelo"]) == ("limite_do_provedor", 1, (0, 0), "modelo-x")
+
+
+async def test_erro_da_ia_registra_o_turno_como_erro(banco, envio):
+    from app.llm import RespostaIncompleta
+
+    await processar(
+        banco.gravar_do_lead("Oi"), espera=0, llm=IAQueMede(erro=RespostaIncompleta("length")), enviar=envio, agora=lambda: DE_DIA
+    )
+
+    assert [t["resultado"] for t in banco.turnos] == ["erro"]
+
+
+async def test_passagem_de_entrada_e_um_turno_sem_ia(banco, ia, envio, atender):
+    await atender(banco.gravar_do_lead("Sou aposentado"))
+
+    (turno,) = banco.turnos
+    assert (turno["resultado"], turno["chamadas"], turno["modelo"]) == ("passou", 0, None)
+    assert ia.chamadas == []
+
+
+async def test_resposta_que_nao_sai_e_turno_descartado(banco, envio):
+    ja_conversando(banco)
+
+    class IAComMensagemNoMeio(IAQueMede):
+        def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+            banco.gravar_do_lead("Esqueci de falar")
+            return super().chamar(mensagens, ferramentas, escolha_ferramenta)
+
+    ia = IAComMensagemNoMeio(SimpleNamespace(content="Perfeito!", tool_calls=None))
+    await processar(banco.gravar_do_lead("Primeiro contato"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert envio.enviados == []
+    assert [(t["resultado"], t["chamadas"]) for t in banco.turnos] == [("descartado", 1)]
+
+
+async def test_desistencia_antes_da_ia_nao_e_turno(banco, ia, envio, atender):
+    banco.ligado = False
+    await atender(banco.gravar_do_lead("Oi"))
+    banco.ligado = True
+    await atender(banco.gravar_do_lead("Oi"), agora=DE_NOITE)
+
+    assert banco.turnos == []
+
+
+async def test_falha_ao_registrar_o_turno_nao_impede_a_resposta(banco, envio, capsys):
+    ja_conversando(banco)
+    banco.falhar_no_turno = True
+
+    await processar(
+        banco.gravar_do_lead("Primeiro contato"),
+        espera=0,
+        llm=IAQueMede(SimpleNamespace(content="Perfeito!", tool_calls=None)),
+        enviar=envio,
+        agora=lambda: DE_DIA,
+    )
+
+    assert [t for _, t in envio.enviados] == ["Perfeito!"]
+    log = capsys.readouterr().out
+    # O log do turno sai antes do banco: fica mesmo com a gravação falhando.
+    assert "Turno: resultado=respondeu" in log
+    assert f"Falha ao registrar o turno: RuntimeError {NUMERO_MASCARADO}" in log
+
+
+async def test_preco_invalido_no_meio_do_caminho_nao_impede_a_resposta(banco, envio, capsys, monkeypatch):
+    monkeypatch.setenv("LLM_PRICE_INPUT_PER_MILLION", "0.15")
+    monkeypatch.delenv("LLM_PRICE_OUTPUT_PER_MILLION", raising=False)
+    ja_conversando(banco)
+
+    await processar(
+        banco.gravar_do_lead("Primeiro contato"),
+        espera=0,
+        llm=IAQueMede(SimpleNamespace(content="Perfeito!", tool_calls=None)),
+        enviar=envio,
+        agora=lambda: DE_DIA,
+    )
+
+    assert [t for _, t in envio.enviados] == ["Perfeito!"]
+    assert f"Falha ao registrar o turno: RuntimeError {NUMERO_MASCARADO}" in capsys.readouterr().out

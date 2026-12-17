@@ -14,7 +14,7 @@ from dataclasses import replace
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 
-from app import alerta, repositorio, ycloud
+from app import alerta, metricas, repositorio, ycloud
 from app.agent import APRESENTACAO, TIPOS_ANEXO, Turno, descrever, respond
 from app.elegibilidade import mascarar
 from app.controle import Pendente
@@ -63,6 +63,10 @@ async def processar(
 ) -> None:
     telefone = mensagem.telefone
     numero = mascarar(telefone)
+    # Só existe depois que o turno chega à IA (ou à passagem de entrada):
+    # desistência antes disso não é turno e não vai para as métricas.
+    consumo: metricas.Consumo | None = None
+    resultado = metricas.ERRO
     try:
         await asyncio.sleep(ESPERA_SEGUNDOS if espera is None else espera)
 
@@ -82,17 +86,20 @@ async def processar(
             return
 
         # respond é síncrono (SDK da OpenAI); to_thread não trava o loop
-        # enquanto a IA pensa.
+        # enquanto a IA pensa, e leva junto o contexto com o consumo.
+        consumo = metricas.Consumo()
         try:
-            turno = await asyncio.to_thread(
-                respond,
-                [descrever(r.tipo, r.texto) for r in novas],
-                historico,
-                llm,
-                any(r.tipo in TIPOS_ANEXO for r in novas),
-                limite,
-            )
+            with metricas.medir(consumo):
+                turno = await asyncio.to_thread(
+                    respond,
+                    [descrever(r.tipo, r.texto) for r in novas],
+                    historico,
+                    llm,
+                    any(r.tipo in TIPOS_ANEXO for r in novas),
+                    limite,
+                )
         except LimiteDoProvedor as erro:
+            resultado = metricas.LIMITE_DO_PROVEDOR
             # Limite do plano do provedor: o lead fica sem resposta (nada de
             # texto inventado) e a conversa continua com o agente, para a
             # próxima mensagem tentar de novo.
@@ -112,13 +119,17 @@ async def processar(
             # e a última mensagem é do lead, então entra na conta do LIGAR
             # AGENTE e a corretora sabe que precisa responder.
             if not await _ligado(telefone, numero):
+                resultado = metricas.DESCARTADO
                 return
             # Passa antes de mandar a ponte: se o envio falhar, o agente já
             # está em silêncio e a corretora assume mesmo assim.
             passou = await _banco(repositorio.passar_para_corretora, telefone, turno.handoff.value, turno.detalhe)
             if not passou:
+                resultado = metricas.DESCARTADO
                 print(f"Passagem para a corretora: ela já tinha assumido, nada enviado {numero}")
                 return
+            # Daqui em diante a passagem aconteceu, saia a ponte ou não.
+            resultado = metricas.PASSOU
             regra = f" regra={turno.rule}" if turno.rule else ""
             print(f"Passagem para a corretora: {turno.handoff.value}{regra} {numero}")
             motivo_nutricao = MOTIVOS_DE_NUTRICAO.get(turno.handoff)
@@ -138,15 +149,22 @@ async def processar(
         # lead escreveu nesse meio-tempo, o processamento da mensagem nova
         # responde tudo; se a corretora assumiu, o agente não fala por cima.
         if not await _ainda_e_a_vez(mensagem, numero):
+            resultado = metricas.DESCARTADO
             return
 
         baloes = com_desculpa(turno.baloes) if retomada else turno.baloes
         if await _enviar_baloes(telefone, baloes, enviar, numero):
+            resultado = metricas.RESPONDEU
             print(f"Agente respondeu: {len(baloes)} balão(ões){' (retomada)' if retomada else ''} {numero}")
+        else:
+            resultado = metricas.DESCARTADO
     except Exception as erro:
         # Background não tem a quem devolver o erro: fica no log, sem a
         # mensagem da exceção, que pode trazer texto da conversa.
         print(f"Falha no atendimento: {_resumo_do_erro(erro)} {numero}")
+    finally:
+        if consumo is not None:
+            await _registrar_turno(telefone, numero, consumo, resultado)
 
 
 async def retomar(pendentes: Sequence[Pendente], *, espaco: float | None = None, **parametros) -> None:
@@ -220,6 +238,26 @@ def inicio_fora_do_horario(momento: datetime) -> datetime:
     local = momento.astimezone(SAO_PAULO)
     dia = local.date() if local.time() >= SERVICE_END else local.date() - timedelta(days=1)
     return datetime.combine(dia, SERVICE_END, tzinfo=SAO_PAULO)
+
+
+async def _registrar_turno(telefone: str, numero: str, consumo: metricas.Consumo, resultado: str) -> None:
+    """Uma linha por turno no log e na tabela turnos; falha aqui nunca chega ao lead.
+
+    O log sai antes do banco, para o turno ficar registrado mesmo com o
+    banco fora. Nele, o número mascarado; no banco, o completo, como nas
+    outras tabelas.
+    """
+    try:
+        custo = consumo.custo(metricas.ler_precos())
+        print(
+            f"Turno: resultado={resultado} modelo={consumo.modelo or '-'} chamadas_ia={consumo.chamadas} "
+            f"tokens_entrada={consumo.tokens_entrada} tokens_saida={consumo.tokens_saida} "
+            f"latencia_ms={consumo.latencia_ms} ferramentas={','.join(consumo.ferramentas) or '-'} "
+            f"custo={'-' if custo is None else f'{custo:.6f}'} {numero}"
+        )
+        await _banco(repositorio.registrar_turno, telefone, consumo, resultado, custo)
+    except Exception as erro:
+        print(f"Falha ao registrar o turno: {_resumo_do_erro(erro)} {numero}")
 
 
 async def _salvar_lead(

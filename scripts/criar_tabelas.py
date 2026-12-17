@@ -29,7 +29,7 @@ def main() -> None:
         sys.exit("DATABASE_URL não configurada")
     with psycopg.connect(url, autocommit=True) as conexao:
         aplicar_schema(conexao)
-    print("Tabelas prontas: leads, mensagens, conversas, controle_agente.")
+    print("Tabelas prontas: leads, mensagens, conversas, controle_agente, turnos e a view metricas_conversas.")
 
 
 if __name__ == "__main__":

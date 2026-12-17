@@ -208,3 +208,30 @@ def test_outro_400_continua_sendo_erro_da_api():
     with pytest.raises(Exception) as erro:
         cliente.completar(CHAT)
     assert not isinstance(erro.value, LimiteDoProvedor)
+
+
+# --- métricas do turno ----------------------------------------------------------------
+
+
+def test_cada_chamada_anota_tokens_e_latencia_no_turno(cliente):
+    from app.metricas import Consumo, medir
+
+    consumo = Consumo()
+    with medir(consumo):
+        cliente.completar(CHAT)
+        cliente.completar(CHAT)
+
+    assert (consumo.modelo, consumo.chamadas, consumo.tokens_entrada, consumo.tokens_saida) == ("modelo-teste", 2, 1624, 82)
+    assert consumo.latencia_ms >= 0
+
+
+def test_chamada_recusada_por_limite_tambem_conta_no_turno():
+    from app.metricas import Consumo, medir
+
+    cliente = cliente_com(lambda pedido: httpx2.Response(429, json={"error": {"message": "limite"}}))
+    consumo = Consumo()
+    with medir(consumo), pytest.raises(LimiteDoProvedor):
+        cliente.completar(CHAT)
+
+    # max_retries=1: a nova tentativa fica dentro da mesma chamada do SDK.
+    assert (consumo.chamadas, consumo.tokens_entrada, consumo.tokens_saida) == (1, 0, 0)

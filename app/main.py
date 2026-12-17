@@ -5,7 +5,7 @@ from app.saude import router as saude_router
 from app.repositorio import url_do_banco
 from app.elegibilidade import ler_configuracao
 from app.prompts import pontes, prompt_do_sistema
-from app import alerta, ferramentas, llm, ycloud
+from app import alerta, ferramentas, llm, metricas, ycloud
 
 
 @asynccontextmanager
@@ -28,6 +28,9 @@ async def lifespan(app: FastAPI):
     # Sem IA ou sem como enviar, o agente gravaria mensagens que nunca
     # responde: melhor o deploy falhar e a versão anterior continuar no ar.
     llm.ler_configuracao()
+    # Preço é opcional (sem ele, custo nulo), mas só um dos dois ou valor
+    # inválido derruba: a conta de custo sairia errada sem ninguém ver.
+    metricas.ler_precos()
     ycloud.ler_configuracao()
     # Alerta é opcional, mas número errado derruba: a corretora acharia que
     # está recebendo os alertas e não estaria.

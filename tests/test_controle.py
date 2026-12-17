@@ -1,10 +1,18 @@
 """Kill switch (ADR 0007): reconhecer o comando e montar a confirmação, sem banco."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.controle import Comando, comando_autorizado, confirmacao, ler_comando, normalizar
+from app.controle import (
+    Comando,
+    Pendente,
+    comando_autorizado,
+    confirmacao,
+    dentro_da_janela,
+    ler_comando,
+    normalizar,
+)
 from app.elegibilidade import Configuracao
 from app.eventos import Mensagem
 
@@ -83,17 +91,69 @@ def test_confirmacao_de_parar():
     )
 
 
+AGORA = datetime(2026, 12, 17, 14, 15, tzinfo=timezone.utc)  # 11:15 em São Paulo
+
+
+def pendente(numero, nome="Maria Silva", desde=None, ultima=None, quantidade=2):
+    desde = desde or AGORA - timedelta(minutes=83)  # 9:52
+    return Pendente(numero, nome, desde, ultima or desde, f"wamid.{numero}", quantidade)
+
+
 def test_confirmacao_de_ligar_sem_pendentes():
-    assert confirmacao(Comando.LIGAR, True, DESDE, 0) == "Agente ligado ✅"
+    assert confirmacao(Comando.LIGAR, True, DESDE, (), AGORA) == "Agente ligado ✅"
 
 
-def test_confirmacao_de_ligar_com_pendentes():
-    assert confirmacao(Comando.LIGAR, True, DESDE, 3) == (
-        "Agente ligado ✅\n3 conversas receberam mensagem enquanto ele estava desligado; essas você responde"
+def test_ligar_lista_quem_o_agente_retoma_e_quem_fica_com_ela():
+    retoma = pendente("+5511900000001")
+    velho = pendente("+5511900000002", nome=None, desde=AGORA - timedelta(hours=26), quantidade=1)
+
+    assert confirmacao(Comando.LIGAR, True, DESDE, [velho, retoma], AGORA) == (
+        "Agente ligado ✅\n\n"
+        "Ele já vai responder quem ficou esperando (1 cliente):\n\n"
+        "1. Maria Silva · desde 9h52 · 2 mensagens\nhttps://wa.me/5511900000001\n\n"
+        "Passaram de 24h desde a última mensagem, e o WhatsApp não deixa o agente responder (1 cliente). "
+        "Responda você:\n\n"
+        "1. (sem nome) · desde 16/12 às 9h15 · 1 mensagem\nhttps://wa.me/5511900000002"
     )
-    assert "1 conversa recebeu" in confirmacao(Comando.LIGAR, True, DESDE, 1)
+
+
+def test_janela_conta_da_ultima_mensagem_do_lead():
+    antigo_mas_escreveu_de_novo = pendente(
+        "+5511900000001", desde=AGORA - timedelta(hours=30), ultima=AGORA - timedelta(hours=1)
+    )
+    assert dentro_da_janela(antigo_mas_escreveu_de_novo, AGORA)
+    assert not dentro_da_janela(pendente("+5511900000002", desde=AGORA - timedelta(hours=23)), AGORA)
+
+
+def test_lista_corta_em_dez_e_limpa_o_nome():
+    muitos = [pendente(f"+55119000000{i:02d}", nome="Ana\n  de   Souza") for i in range(12)]
+    longo = pendente("+5511900000099", nome="x" * 50)
+
+    texto = confirmacao(Comando.STATUS, False, DESDE, muitos, AGORA)
+    assert "10. Ana de Souza" in texto
+    assert "11." not in texto
+    assert "e mais 2" in texto
+    assert "x" * 29 + "…" in confirmacao(Comando.STATUS, False, DESDE, [longo], AGORA)
 
 
 def test_status():
-    assert confirmacao(Comando.STATUS, True, DESDE) == "O agente está ligado."
-    assert confirmacao(Comando.STATUS, False, DESDE) == "O agente está desligado desde 16/12 às 14:05."
+    assert confirmacao(Comando.STATUS, True, DESDE, (), AGORA) == "O agente está ligado."
+    assert confirmacao(Comando.STATUS, False, DESDE, (), AGORA) == "O agente está desligado desde 16/12 às 14h05."
+
+
+def test_status_desligado_lista_quem_espera():
+    texto = confirmacao(Comando.STATUS, False, DESDE, [pendente("+5511900000001")], AGORA)
+
+    assert texto.startswith("O agente está desligado desde 16/12 às 14h05.\n\nEsperando resposta (1 cliente):")
+    assert "https://wa.me/5511900000001" in texto
+    assert texto.endswith("Quando você mandar LIGAR AGENTE, ele responde quem escreveu nas últimas 24h.")
+
+
+def test_status_ligado_so_lista_conversa_parada_ha_mais_de_5_minutos():
+    na_espera = pendente("+5511900000001", desde=AGORA - timedelta(seconds=20))
+    parada = pendente("+5511900000002", desde=AGORA - timedelta(minutes=40))
+
+    assert confirmacao(Comando.STATUS, True, DESDE, [na_espera], AGORA) == "O agente está ligado."
+    texto = confirmacao(Comando.STATUS, True, DESDE, [na_espera, parada], AGORA)
+    assert "sem resposta (1 cliente)" in texto
+    assert "5511900000002" in texto and "5511900000001" not in texto

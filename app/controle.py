@@ -11,8 +11,10 @@ mensagem comum.
 """
 
 import re
+from collections.abc import Sequence
 import unicodedata
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import Enum
 
 from app.eventos import Mensagem
@@ -40,6 +42,32 @@ _ESPACOS = re.compile(r"\s+")
 
 DESLIGADO = "Agente desligado ✅ Ele não responde mais ninguém até você mandar LIGAR AGENTE."
 LIGADO = "Agente ligado ✅"
+
+# Conversa que escreveu há mais tempo que isso fica com a corretora: passadas
+# 24 h da última mensagem do lead, o WhatsApp só aceita modelo aprovado pela
+# Meta. Uma hora de folga cobre a fila da retomada e a espera de cada uma.
+JANELA_DA_RETOMADA = timedelta(hours=23)
+# Com o agente ligado, conversa sem resposta há menos que isso ainda está
+# na espera de 6 s ou com a IA pensando: não é pendente.
+FOLGA_COM_AGENTE_LIGADO = timedelta(minutes=5)
+# A lista vai num balão do WhatsApp: longa demais, ela não lê.
+MAX_NA_LISTA = 10
+MAX_NOME = 30
+
+
+@dataclass(frozen=True)
+class Pendente:
+    """Conversa com o agente cuja última mensagem é do lead: ninguém respondeu."""
+
+    telefone: str
+    nome: str | None
+    # Primeira mensagem do lead depois da última resposta: desde quando espera.
+    desde: datetime
+    # Última mensagem do lead: dela contam as 24 h do WhatsApp, e é por ela
+    # que a retomada responde (a mais nova responde, como no atendimento).
+    ultima_em: datetime
+    ultima_wamid: str
+    quantidade: int
 
 
 def normalizar(texto: str) -> str:
@@ -71,27 +99,90 @@ def comando_autorizado(mensagem: Mensagem, config: Configuracao) -> Comando | No
     return comando
 
 
-def confirmacao(comando: Comando, ligado: bool, desde: datetime, pendentes: int = 0) -> str:
+def dentro_da_janela(pendente: Pendente, agora: datetime) -> bool:
+    return agora - pendente.ultima_em < JANELA_DA_RETOMADA
+
+
+def confirmacao(
+    comando: Comando,
+    ligado: bool,
+    desde: datetime,
+    pendentes: Sequence[Pendente] = (),
+    agora: datetime | None = None,
+) -> str:
     """Texto fixo que volta para quem mandou o comando.
 
-    pendentes: conversas que receberam mensagem do lead enquanto o agente
-    estava desligado (só no LIGAR). O agente não responde a elas sozinho.
+    pendentes: conversas que ninguém respondeu, mais antigas primeiro.
+    - LIGAR: as de até 23 h o agente retoma sozinho; as outras ficam com ela.
+    - STATUS: lista as que esperam resposta, desligado ou ligado (ligado, só
+      as paradas há mais de 5 min, que são falha, e não a espera normal).
     """
+    agora = agora or datetime.now(SAO_PAULO)
     if comando is Comando.PARAR:
         return DESLIGADO
+
     if comando is Comando.LIGAR:
-        if pendentes == 0:
-            return LIGADO
-        if pendentes == 1:
-            return (
-                f"{LIGADO}\n1 conversa recebeu mensagem enquanto ele estava desligado; "
-                "essa você responde"
-            )
-        return (
-            f"{LIGADO}\n{pendentes} conversas receberam mensagem enquanto ele estava "
-            "desligado; essas você responde"
-        )
+        retoma = [p for p in pendentes if dentro_da_janela(p, agora)]
+        ficam = [p for p in pendentes if not dentro_da_janela(p, agora)]
+        partes = [LIGADO]
+        if retoma:
+            partes += [f"Ele já vai responder quem ficou esperando ({_clientes(len(retoma))}):", _lista(retoma, agora)]
+        if ficam:
+            partes += [
+                f"Passaram de 24h desde a última mensagem, e o WhatsApp não deixa o agente responder "
+                f"({_clientes(len(ficam))}). Responda você:",
+                _lista(ficam, agora),
+            ]
+        return "\n\n".join(partes)
+
     if ligado:
-        return "O agente está ligado."
-    local = desde.astimezone(SAO_PAULO)
-    return f"O agente está desligado desde {local:%d/%m} às {local:%H:%M}."
+        parados = [p for p in pendentes if agora - p.ultima_em >= FOLGA_COM_AGENTE_LIGADO]
+        if not parados:
+            return "O agente está ligado."
+        return "\n\n".join(
+            [f"O agente está ligado, mas há conversa sem resposta ({_clientes(len(parados))}). Responda você:",
+             _lista(parados, agora)]
+        )
+
+    partes = [f"O agente está desligado desde {_quando(desde, agora)}."]
+    if pendentes:
+        partes += [
+            f"Esperando resposta ({_clientes(len(pendentes))}):",
+            _lista(pendentes, agora),
+            "Quando você mandar LIGAR AGENTE, ele responde quem escreveu nas últimas 24h.",
+        ]
+    return "\n\n".join(partes)
+
+
+def _clientes(n: int) -> str:
+    return "1 cliente" if n == 1 else f"{n} clientes"
+
+
+def _lista(pendentes: Sequence[Pendente], agora: datetime) -> str:
+    itens = [
+        f"{i}. {_nome(p.nome)} · desde {_quando(p.desde, agora)} · "
+        f"{p.quantidade} {'mensagem' if p.quantidade == 1 else 'mensagens'}\n"
+        f"https://wa.me/{p.telefone.lstrip('+')}"
+        for i, p in enumerate(pendentes[:MAX_NA_LISTA], start=1)
+    ]
+    if len(pendentes) > MAX_NA_LISTA:
+        itens.append(f"e mais {len(pendentes) - MAX_NA_LISTA}")
+    return "\n\n".join(itens)
+
+
+def _nome(nome: str | None) -> str:
+    # Nome do perfil do WhatsApp: quem escolhe é o lead, então numa linha só
+    # e curto, para não bagunçar a lista.
+    limpo = " ".join((nome or "").split())
+    if not limpo:
+        return "(sem nome)"
+    return limpo if len(limpo) <= MAX_NOME else limpo[: MAX_NOME - 1].rstrip() + "…"
+
+
+def _quando(momento: datetime, agora: datetime) -> str:
+    """9h52 se foi hoje; 16/12 às 22h10 se foi outro dia (horário de São Paulo)."""
+    local = momento.astimezone(SAO_PAULO)
+    hora = f"{local.hour}h{local.minute:02d}"
+    if local.date() == agora.astimezone(SAO_PAULO).date():
+        return hora
+    return f"{local:%d/%m} às {hora}"

@@ -371,35 +371,54 @@ def test_status_nao_muda_o_estado(conexao):
     antes = aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1")
     status = aplicar_comando(conexao, Comando.STATUS, ALERTA, "w2")
 
-    assert (status.ligado, status.desde, status.pendentes) == (False, antes.desde, 0)
+    assert (status.ligado, status.desde, status.pendentes) == (False, antes.desde, ())
 
 
-def test_ligar_conta_so_as_conversas_que_ficaram_sem_resposta(conexao, exemplo):
+def test_ligar_lista_so_as_conversas_que_ficaram_sem_resposta(conexao, exemplo):
     msg = ler_evento(exemplo("inbound_texto"))
+    base = datetime(2026, 12, 17, 12, 0, tzinfo=timezone.utc)
 
-    def lead(telefone, wamid, quando=None):
-        salvar_mensagem(conexao, replace(msg, telefone=telefone, wamid=wamid, recebida_em=quando))
+    def lead(telefone, wamid, minutos):
+        salvar_mensagem(conexao, replace(msg, telefone=telefone, wamid=wamid, recebida_em=base + timedelta(minutes=minutos)))
 
-    lead("+5511900000001", "antes")  # escreveu antes de desligar
-    desligado = aplicar_comando(conexao, Comando.PARAR, ALERTA, "w.parar")
-    depois = desligado.desde + timedelta(minutes=1)
-    lead("+5511900000002", "a", depois)  # pendente
-    lead("+5511900000003", "b", depois)  # pendente, mesmo com reação depois
-    salvar_mensagem(conexao, replace(msg, telefone="+5511900000003", wamid="b.reacao", tipo="reaction", texto=None))
-    lead("+5511900000004", "c", depois)  # a corretora respondeu (eco)
-    salvar_mensagem(conexao, replace(ler_evento(exemplo("eco_texto")), telefone="+5511900000004", wamid="c.eco"))
-    lead("+5511900000005", "d", depois)  # passada para a corretora
+    lead("+5511900000001", "a1", 5)  # escreveu antes de desligar e ninguém respondeu: entra
+    aplicar_comando(conexao, Comando.PARAR, ALERTA, "w.parar")
+    lead("+5511900000002", "b1", 10)  # duas mensagens: entra com 2 e a mais nova
+    lead("+5511900000002", "b2", 12)
+    salvar_mensagem(conexao, replace(msg, telefone="+5511900000002", wamid="b.reacao", tipo="reaction", texto=None))
+    lead("+5511900000003", "c1", 1)  # o agente respondeu, e depois o lead escreveu de novo: só a nova
+    registrar_envio(conexao, "+5511900000003", "c.agente", "Oi!")
+    lead("+5511900000003", "c2", 20)
+    lead("+5511900000004", "d1", 15)  # a corretora respondeu pelo app (eco): sai
+    salvar_mensagem(conexao, replace(ler_evento(exemplo("eco_texto")), telefone="+5511900000004", wamid="d.eco"))
+    lead("+5511900000005", "e1", 15)  # passada para a corretora: sai
     passar_para_corretora(conexao, "+5511900000005", "special_case")
+    lead("+5511900000006", "f1", 15)  # o agente respondeu por último: sai
+    registrar_envio(conexao, "+5511900000006", "f.agente", "Oi!")
 
     ligado = aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w.ligar")
 
-    assert ligado.pendentes == 2
+    assert [(p.telefone, p.quantidade, p.ultima_wamid) for p in ligado.pendentes] == [
+        ("+5511900000001", 1, "a1"),
+        ("+5511900000002", 2, "b2"),
+        ("+5511900000003", 1, "c2"),
+    ]
+    segundo = ligado.pendentes[1]
+    assert (segundo.desde, segundo.ultima_em) == (base + timedelta(minutes=10), base + timedelta(minutes=12))
+    assert ligado.pendentes[0].nome == msg.nome
 
 
-def test_ligar_ja_ligado_nao_conta_pendentes(conexao, exemplo):
+def test_ligar_ja_ligado_nao_lista_pendentes(conexao, exemplo):
     salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
 
-    assert aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w1").pendentes == 0
+    assert aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w1").pendentes == ()
+
+
+def test_status_lista_pendentes_e_parar_nao(conexao, exemplo):
+    salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
+
+    assert aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1").pendentes == ()
+    assert len(aplicar_comando(conexao, Comando.STATUS, ALERTA, "w2").pendentes) == 1
 
 
 def test_sem_a_linha_o_agente_conta_como_desligado(conexao, capsys):

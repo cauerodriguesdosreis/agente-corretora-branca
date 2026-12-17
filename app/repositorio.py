@@ -12,7 +12,7 @@ from enum import Enum
 import psycopg
 from psycopg.types.json import Jsonb
 
-from app.controle import Comando
+from app.controle import Comando, Pendente
 from app.eventos import TIPO_REACAO, Mensagem
 
 
@@ -167,9 +167,8 @@ class Controle:
     ligado: bool
     # Quando o estado mudou por último.
     desde: datetime
-    # Só no LIGAR que religou: conversas com o agente cuja última mensagem é
-    # do lead e chegou depois do desligamento. Ninguém respondeu a elas.
-    pendentes: int = 0
+    # No LIGAR que religou e no STATUS: conversas sem resposta (ver pendentes).
+    pendentes: tuple[Pendente, ...] = ()
 
 
 def comandar(comando: Comando, telefone: str, wamid: str) -> Controle | None:
@@ -203,9 +202,9 @@ def aplicar_comando(
             return None
 
         novo = {Comando.PARAR: False, Comando.LIGAR: True}.get(comando, ligado)
-        pendentes = 0
-        if novo and not ligado:
-            pendentes = _pendentes_desde(conexao, desde)
+        pendentes: tuple[Pendente, ...] = ()
+        if comando is Comando.STATUS or (novo and not ligado):
+            pendentes = tuple(conversas_sem_resposta(conexao))
         # No SET, agente_ligado é o valor antigo: só a troca de estado muda
         # atualizado_em e atualizado_por.
         ligado, desde = conexao.execute(
@@ -231,20 +230,37 @@ def _controle_travado(conexao: psycopg.Connection):
     ).fetchone()
 
 
-def _pendentes_desde(conexao: psycopg.Connection, desde: datetime) -> int:
-    # Última mensagem por ordem de gravação e sem reação, como em situacao().
-    return conexao.execute(
+def conversas_sem_resposta(conexao: psycopg.Connection) -> list[Pendente]:
+    """Conversas com o agente cuja última mensagem é do lead, as mais antigas primeiro.
+
+    "Sem resposta" é olhar a conversa, e não o horário do desligamento: a
+    resposta da corretora pelo app (eco) ou do agente tira a conversa da
+    lista, e a do lead que escreveu antes do PARAR, mas cuja resposta não
+    saiu, entra. Reação não conta como mensagem nem como resposta. Conversa
+    já passada para a corretora fica de fora: ela recebeu o alerta.
+    """
+    linhas = conexao.execute(
         """
-        SELECT count(*) FROM conversas AS c
-        CROSS JOIN LATERAL (
-            SELECT autor, recebida_em FROM mensagens AS m
-            WHERE m.telefone = c.telefone AND m.tipo <> %s
-            ORDER BY m.id DESC LIMIT 1
-        ) AS ultima
-        WHERE c.estado = 'agente' AND ultima.autor = 'lead' AND ultima.recebida_em > %s
+        WITH resposta AS (
+            SELECT c.telefone,
+                   COALESCE(max(m.id) FILTER (WHERE m.autor <> 'lead'), 0) AS ultima
+            FROM conversas AS c
+            LEFT JOIN mensagens AS m ON m.telefone = c.telefone AND m.tipo <> %(reacao)s
+            WHERE c.estado = 'agente'
+            GROUP BY c.telefone
+        )
+        SELECT r.telefone, l.nome, min(m.recebida_em), max(m.recebida_em),
+               (array_agg(m.wamid ORDER BY m.id DESC))[1], count(*)
+        FROM resposta AS r
+        JOIN leads AS l ON l.telefone = r.telefone
+        JOIN mensagens AS m ON m.telefone = r.telefone AND m.id > r.ultima
+                           AND m.autor = 'lead' AND m.tipo <> %(reacao)s
+        GROUP BY r.telefone, l.nome
+        ORDER BY min(m.recebida_em), r.telefone
         """,
-        (TIPO_REACAO, desde),
-    ).fetchone()[0]
+        {"reacao": TIPO_REACAO},
+    ).fetchall()
+    return [Pendente(*linha) for linha in linhas]
 
 
 def estado_da_conversa(conexao: psycopg.Connection, telefone: str) -> str | None:

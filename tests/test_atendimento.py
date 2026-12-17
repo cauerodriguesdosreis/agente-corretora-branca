@@ -49,6 +49,7 @@ class BancoFalso:
         self.estados: dict[str, str] = {}
         self.passagens: list[tuple] = []
         self.relogio = DE_DIA
+        self.ligado = True  # controle_agente
 
     def executar(self, funcao, *args):
         return getattr(self, funcao.__name__)(*args)
@@ -62,7 +63,7 @@ class BancoFalso:
 
     def situacao(self, telefone):
         do_lead = [l.wamid for l in self.linhas if l.telefone == telefone and l.autor == "lead"]
-        return Situacao(self.estados.get(telefone), do_lead[-1] if do_lead else None)
+        return Situacao(self.estados.get(telefone), do_lead[-1] if do_lead else None, self.ligado)
 
     def ultimas_mensagens(self, telefone, limite):
         da_conversa = [l for l in self.linhas if l.telefone == telefone][-limite:]

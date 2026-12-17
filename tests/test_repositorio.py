@@ -211,7 +211,7 @@ TELEFONE = "CUSTOMER-PHONE-NUMBER"  # o número dos exemplos da YCloud
 
 
 def test_situacao_sem_conversa(conexao):
-    assert situacao(conexao, TELEFONE) == Situacao(estado=None, ultima_do_lead=None)
+    assert situacao(conexao, TELEFONE) == Situacao(estado=None, ultima_do_lead=None, agente_ligado=True)
 
 
 def test_situacao_traz_estado_e_ultima_mensagem_do_lead(conexao, exemplo):
@@ -220,7 +220,7 @@ def test_situacao_traz_estado_e_ultima_mensagem_do_lead(conexao, exemplo):
     salvar_mensagem(conexao, replace(msg, wamid="wamid.segunda"))
     registrar_envio(conexao, TELEFONE, "wamid.agente", "Oie!")  # do agente não conta
 
-    assert situacao(conexao, TELEFONE) == Situacao(estado="agente", ultima_do_lead="wamid.segunda")
+    assert situacao(conexao, TELEFONE) == Situacao(estado="agente", ultima_do_lead="wamid.segunda", agente_ligado=True)
 
 
 def test_ultimas_mensagens_em_ordem_e_com_limite(conexao, exemplo):

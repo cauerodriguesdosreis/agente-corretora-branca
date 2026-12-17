@@ -87,6 +87,11 @@ async def processar(
             return
 
         if turno.handoff is not None:
+            # Desligado durante a IA: nem passa. A conversa fica com o agente
+            # e a última mensagem é do lead, então entra na conta do LIGAR
+            # AGENTE e a corretora sabe que precisa responder.
+            if not await _ligado(telefone, numero):
+                return
             # Passa antes de mandar a ponte: se o envio falhar, o agente já
             # está em silêncio e a corretora assume mesmo assim.
             passou = await _banco(repositorio.passar_para_corretora, telefone, turno.handoff.value, turno.detalhe)
@@ -108,8 +113,8 @@ async def processar(
         if not await _ainda_e_a_vez(mensagem, numero):
             return
 
-        await _enviar_baloes(telefone, turno.baloes, enviar)
-        print(f"Agente respondeu: {len(turno.baloes)} balão(ões) {numero}")
+        if await _enviar_baloes(telefone, turno.baloes, enviar, numero):
+            print(f"Agente respondeu: {len(turno.baloes)} balão(ões) {numero}")
     except Exception as erro:
         # Background não tem a quem devolver o erro: fica no log, sem a
         # mensagem da exceção, que pode trazer texto da conversa.
@@ -160,6 +165,9 @@ def inicio_fora_do_horario(momento: datetime) -> datetime:
 
 async def _ainda_e_a_vez(mensagem: Mensagem, numero: str) -> bool:
     situacao = await _banco(repositorio.situacao, mensagem.telefone)
+    if not situacao.agente_ligado:
+        _log_desligado(numero)
+        return False
     if situacao.ultima_do_lead != mensagem.wamid:
         print(f"Atendimento: chegou mensagem mais nova, a mais nova responde {numero}")
         return False
@@ -169,6 +177,23 @@ async def _ainda_e_a_vez(mensagem: Mensagem, numero: str) -> bool:
     return True
 
 
+async def _ligado(telefone: str, numero: str) -> bool:
+    """Só o kill switch, sem as outras checagens de _ainda_e_a_vez.
+
+    Entre os balões e na ponte a conversa já pode estar com a corretora
+    (a passagem vem antes da ponte) ou ter mensagem nova do lead: isso não
+    para o que já começou a sair. Desligar o agente para.
+    """
+    if (await _banco(repositorio.situacao, telefone)).agente_ligado:
+        return True
+    _log_desligado(numero)
+    return False
+
+
+def _log_desligado(numero: str) -> None:
+    print(f"Atendimento: agente desligado, nada enviado {numero}")
+
+
 async def _passar(telefone: str, turno: Turno, enviar: Enviar | None, alertar: Alertar | None, numero: str) -> None:
     """Ponte para o lead e depois alerta para a corretora, um sem depender do outro.
 
@@ -176,9 +201,12 @@ async def _passar(telefone: str, turno: Turno, enviar: Enviar | None, alertar: A
     ainda); falha no alerta só vai para o log, sem texto nem número completo.
     """
     motivo = turno.handoff.value
+    # Desligado no meio da ponte, o alerta sai mesmo assim: a conversa já
+    # está com a corretora e não entra na conta do LIGAR AGENTE, então o
+    # alerta é o único jeito de ela saber.
     try:
-        await _enviar_baloes(telefone, turno.baloes, enviar)
-        print(f"Mensagem-ponte enviada: {motivo} {numero}")
+        if await _enviar_baloes(telefone, turno.baloes, enviar, numero):
+            print(f"Mensagem-ponte enviada: {motivo} {numero}")
     except Exception as erro:
         print(f"Falha na mensagem-ponte: {_resumo_do_erro(erro)} {numero}")
     try:
@@ -192,17 +220,22 @@ async def _boas_vindas(telefone: str, momento: datetime, enviar: Enviar | None, 
     if await _banco(repositorio.agente_enviou_desde, telefone, BOAS_VINDAS, desde):
         print(f"Fora do horário: boas-vindas já enviada nesta noite {numero}")
         return
-    await _enviar_baloes(telefone, [BOAS_VINDAS], enviar)
-    print(f"Fora do horário: boas-vindas enviada {numero}")
+    if await _enviar_baloes(telefone, [BOAS_VINDAS], enviar, numero):
+        print(f"Fora do horário: boas-vindas enviada {numero}")
 
 
-async def _enviar_baloes(telefone: str, baloes: Sequence[str], enviar: Enviar | None) -> None:
+async def _enviar_baloes(telefone: str, baloes: Sequence[str], enviar: Enviar | None, numero: str) -> bool:
+    """Envia na ordem; False se o agente foi desligado antes de algum balão."""
     enviar = enviar or ycloud.enviar_texto
     for balao in baloes:
+        # Antes de cada um: PARAR AGENTE vale já no balão seguinte.
+        if not await _ligado(telefone, numero):
+            return False
         # Um balão de cada vez e na ordem: grava logo depois de enviar, para
         # o banco refletir o que o lead viu mesmo se um envio do meio falhar.
         wamid = await enviar(telefone, balao)
         await _banco(repositorio.registrar_envio, telefone, wamid, balao)
+    return True
 
 
 async def _banco(funcao, *args):

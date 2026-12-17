@@ -276,6 +276,8 @@ class Situacao:
     # wamid da mensagem do lead gravada por último (ordem de gravação, não de
     # sendTime): é com ele que o atendimento sabe se chegou mensagem mais nova.
     ultima_do_lead: str | None
+    # Kill switch (ADR 0007). Sem a linha em controle_agente, False.
+    agente_ligado: bool
 
 
 def executar(funcao, *args):
@@ -291,11 +293,17 @@ def situacao(conexao: psycopg.Connection, telefone: str) -> Situacao:
             (SELECT estado FROM conversas WHERE telefone = %s),
             (SELECT wamid FROM mensagens
              WHERE telefone = %s AND autor = 'lead' AND tipo <> %s
-             ORDER BY id DESC LIMIT 1)
+             ORDER BY id DESC LIMIT 1),
+            (SELECT agente_ligado FROM controle_agente WHERE id = 1)
         """,
         (telefone, telefone, TIPO_REACAO),
     ).fetchone()
-    return Situacao(estado=linha[0], ultima_do_lead=linha[1])
+    ligado = linha[2]
+    if ligado is None:
+        # Desligado na dúvida: um banco sem a linha (schema antigo no Neon)
+        # não pode deixar o agente falar sem kill switch.
+        print(AVISO_SEM_CONTROLE)
+    return Situacao(estado=linha[0], ultima_do_lead=linha[1], agente_ligado=bool(ligado))
 
 
 def ultimas_mensagens(conexao: psycopg.Connection, telefone: str, limite: int) -> list[Registro]:

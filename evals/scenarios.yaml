@@ -175,7 +175,7 @@ scenarios:
       - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
     messages: ["nenhum desses dá, trabalho de manhã"]
     # Scenario 10: ask the lead's preferred day and time instead of handing off right away.
-    expect: {handoff: null, goal: visit, reply_avoids: ["marcada", "agendada", "confirmada"]}
+    expect: {handoff: null, goal: visit, reply_avoids: ["marcada", "agendada", "confirmada", "de manhã"]}
     runs: 3
 
   - id: lead_gives_time_preference

@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from app.ycloud import URL_ENVIO, enviar_texto, ler_configuracao
+from app.ycloud import URL_ENVIO, enviar_modelo, enviar_texto, ler_configuracao
 
 LEAD = "+5511999998888"
 EMPRESA = "+5511900001111"
@@ -64,3 +64,30 @@ async def test_remetente_troca_o_from():
     await enviar_texto("+5511988887777", "Alerta", transport=httpx.MockTransport(responder), remetente="+5511977776666")
 
     assert json.loads(pedidos[0].content)["from"] == "+5511977776666"
+
+
+@pytest.mark.anyio
+async def test_envia_modelo_com_as_variaveis_na_ordem():
+    pedidos = []
+
+    def responder(pedido):
+        pedidos.append(json.loads(pedido.content))
+        return httpx.Response(200, json={"id": "abc", "wamid": "wamid.modelo"})
+
+    wamid = await enviar_modelo(
+        LEAD, "alerta_passagem", ["Maria", LEAD, "irritado"], transport=httpx.MockTransport(responder), remetente=EMPRESA
+    )
+
+    assert wamid == "wamid.modelo"
+    assert pedidos == [{
+        "from": EMPRESA,
+        "to": LEAD,
+        "type": "template",
+        "template": {
+            "name": "alerta_passagem",
+            "language": {"code": "pt_BR"},
+            "components": [{"type": "body", "parameters": [
+                {"type": "text", "text": "Maria"}, {"type": "text", "text": LEAD}, {"type": "text", "text": "irritado"},
+            ]}],
+        },
+    }]

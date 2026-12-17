@@ -53,12 +53,41 @@ async def enviar_texto(
     remetente troca o "from" (o alerta pode sair de outro número da YCloud);
     sem ele, sai do WHATSAPP_NUMERO_EMPRESA.
     """
+    return await _enviar(para, {"type": "text", "text": {"body": texto}}, transport, remetente)
+
+
+async def enviar_modelo(
+    para: str,
+    nome: str,
+    variaveis: list[str],
+    idioma: str = "pt_BR",
+    transport: httpx.AsyncBaseTransport | None = None,
+    remetente: str | None = None,
+) -> str:
+    """Envia um modelo aprovado pela Meta, com as variáveis do corpo na ordem ({{1}}, {{2}}...).
+
+    Modelo chega mesmo fora da janela de 24 h, ao contrário do texto livre.
+    """
+    corpo = {
+        "type": "template",
+        "template": {
+            "name": nome,
+            "language": {"code": idioma},
+            "components": [{"type": "body", "parameters": [{"type": "text", "text": v} for v in variaveis]}],
+        },
+    }
+    return await _enviar(para, corpo, transport, remetente)
+
+
+async def _enviar(
+    para: str, conteudo: dict, transport: httpx.AsyncBaseTransport | None, remetente: str | None
+) -> str:
     config = ler_configuracao()
     async with httpx.AsyncClient(timeout=TIMEOUT_SEGUNDOS, transport=transport) as cliente:
         resposta = await cliente.post(
             URL_ENVIO,
             headers={"X-API-Key": config.api_key},
-            json={"from": remetente or config.numero_empresa, "to": para, "type": "text", "text": {"body": texto}},
+            json={"from": remetente or config.numero_empresa, "to": para, **conteudo},
         )
     resposta.raise_for_status()
     dados = resposta.json()

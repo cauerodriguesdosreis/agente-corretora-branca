@@ -37,14 +37,15 @@ TABELAS = ("leads", "mensagens", "conversas")
 def banco():
     with conectar(URL) as conexao:
         # Recria do zero para testar sempre o schema.sql atual.
-        conexao.execute("DROP TABLE IF EXISTS mensagens, conversas, leads")
+        conexao.execute("DROP TABLE IF EXISTS mensagens, conversas, leads, controle_agente")
         aplicar_schema(conexao)
         yield conexao
 
 
 @pytest.fixture
 def conexao(banco):
-    banco.execute("TRUNCATE mensagens, conversas, leads")
+    banco.execute("TRUNCATE mensagens, conversas, leads, controle_agente")
+    aplicar_schema(banco)  # volta a linha do controle_agente, ligada
     return banco
 
 

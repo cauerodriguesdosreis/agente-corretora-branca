@@ -54,3 +54,23 @@ CREATE TABLE IF NOT EXISTS conversas (
 -- ADD COLUMN IF NOT EXISTS: o banco do Neon já tem a tabela sem elas.
 ALTER TABLE conversas ADD COLUMN IF NOT EXISTS motivo_passagem TEXT;
 ALTER TABLE conversas ADD COLUMN IF NOT EXISTS detalhe_passagem JSONB;
+
+-- Kill switch (ADR 0007): uma linha só, id fixo em 1. Desligado, o agente
+-- continua gravando as mensagens, mas não manda nada a ninguém. Muda pelos
+-- comandos PARAR AGENTE e LIGAR AGENTE, mandados por WhatsApp.
+CREATE TABLE IF NOT EXISTS controle_agente (
+    id                   INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    agente_ligado        BOOLEAN NOT NULL,
+    -- Quando o estado mudou por último (o "desde" do STATUS AGENTE).
+    atualizado_em        TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Quem mudou, em E.164. Fica só aqui: no log vai o número mascarado.
+    atualizado_por       TEXT,
+    -- wamid do último comando aplicado: reenvio da YCloud não aplica de novo.
+    ultimo_comando_wamid TEXT
+);
+
+-- Ligado na criação. ON CONFLICT DO NOTHING: rodar o script de novo nunca
+-- religa um agente que a corretora desligou. Sem esta linha, o agente conta
+-- como desligado (app/repositorio.py).
+INSERT INTO controle_agente (id, agente_ligado) VALUES (1, true)
+ON CONFLICT (id) DO NOTHING;

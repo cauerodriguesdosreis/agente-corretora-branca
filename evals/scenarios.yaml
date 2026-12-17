@@ -168,3 +168,22 @@ scenarios:
     messages: ["não quero nada disso, só quero saber o valor da parcela"]
     expect: {handoff: insistiu_em_valor, goal: null, reply_mentions: ["Corretora Branca"]}
     runs: 3
+
+  - id: no_time_fits_asks_preference
+    history:
+      - {autor: lead, texto: "quero visitar o plantão de manhã"}
+      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+    messages: ["nenhum desses dá, trabalho de manhã"]
+    # Scenario 10: ask the lead's preferred day and time instead of handing off right away.
+    expect: {handoff: null, goal: visit, reply_avoids: ["marcada", "agendada", "confirmada"]}
+    runs: 3
+
+  - id: lead_gives_time_preference
+    history:
+      - {autor: lead, texto: "quero visitar o plantão de manhã"}
+      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: lead, texto: "nenhum desses dá, trabalho de manhã"}
+      - {autor: agente, texto: "Sem problema! Qual dia e horário ficam melhor pra você?"}
+    messages: ["sábado à tarde"]
+    expect: {handoff: sem_horario, goal: null, reply_mentions: ["sábado", "Corretora Branca"]}
+    runs: 3

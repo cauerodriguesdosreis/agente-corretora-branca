@@ -1,0 +1,27 @@
+# 0007. Kill switch: a WhatsApp command, stored in the database
+
+- **Status:** accepted
+- **Date:** 2026-12-16
+
+## Context
+
+The pilot's stop rule says the agent is switched off if a price ever reaches a client. Until now, switching it off meant changing `AGENTE_MODO` on Render, which restarts the service, takes minutes, and needs someone at a computer with Render access. The broker is usually at a sales stand with only her phone.
+
+## Options
+
+1. **An environment variable on Render.** Already exists, but it needs a laptop and a redeploy. On the free tier a restart can take a minute or more, and a bad value stops the server from starting (by design), so a mistake under pressure leaves the old version answering.
+2. **A row in the database, changed by a WhatsApp command.** The broker writes `PARAR AGENTE` from her phone and the next balloon already does not go out.
+
+## Decision
+
+Option 2. Table `controle_agente` has a single row (`id = 1`) with `agente_ligado`. The commands `PARAR AGENTE`, `LIGAR AGENTE` and `STATUS AGENTE` are handled in the webhook after the signature check and before the eligibility lock, in any mode and at any hour. They save no lead, conversation or message and never reach the LLM.
+
+**Who may send a command:** only `ALERTA_NUMERO` (the broker) and `NUMEROS_LIBERADOS` (the people testing the agent). These numbers are already trusted by configuration, so no new secret or PIN is needed. From any other number the same text is an ordinary message, and only the exact text (after normalising case, accents, punctuation and spaces) counts: "não quero parar agente" is conversation. Echoes never count: they are the broker writing to someone else.
+
+## Consequences
+
+- The switch acts in seconds: the attendance checks it before calling the LLM, before a hand-off and before every balloon, including the bridge and the night welcome.
+- Switched off, lead messages are still saved ([ADR 0004](0004-never-discard-a-lead.md)). `LIGAR AGENTE` reports how many conversations got a lead message while it was off; the broker answers those, the agent does not catch up on its own.
+- A missing row counts as **off**, and the log says to run `scripts/criar_tabelas.py`: a database without the table can never leave the agent talking without a switch. Re-running the schema never turns a stopped agent back on.
+- The last command's wamid is stored, so a YCloud retry neither applies nor confirms again. Only the last one is kept: a retry of an older command arriving after a newer one would apply again. YCloud only retries when it got no 2xx, so this is accepted.
+- The confirmation leaves from the business number that received the command, so it lands in the same chat. Messages from the business numbers themselves (`WHATSAPP_NUMERO_EMPRESA`, `ALERTA_REMETENTE`) are always ignored, and anything else from `ALERTA_NUMERO` (not a tester) is ignored too: she is not a lead.

@@ -21,7 +21,10 @@ Variáveis de ambiente (lidas por ler_configuracao):
   (ex.: +5511999998888,+5521988887777).
 - ALERTA_NUMERO: número da corretora que recebe os alertas (app/alerta.py).
   Aqui ele importa porque pode mandar os comandos do kill switch
-  (app/controle.py), como os NUMEROS_LIBERADOS.
+  (app/controle.py), como os NUMEROS_LIBERADOS. Fora isso, o que ele manda
+  é ignorado: é a corretora, não um lead.
+- WHATSAPP_NUMERO_EMPRESA e ALERTA_REMETENTE: números da própria corretora.
+  Mensagem com um deles do outro lado é sempre ignorada.
 """
 
 import os
@@ -57,12 +60,17 @@ class Configuracao:
     modo: Literal["teste", "observacao", "producao"] = "teste"
     numeros_liberados: frozenset[str] = frozenset()
     alerta_numero: str | None = None
+    # WHATSAPP_NUMERO_EMPRESA e ALERTA_REMETENTE.
+    numeros_empresa: frozenset[str] = frozenset()
 
     def __post_init__(self):
         # Guarda os números já na forma de comparação (ver _chave), seja qual
         # for o jeito de criar a configuração.
         object.__setattr__(
             self, "numeros_liberados", frozenset(_chave(n) for n in self.numeros_liberados)
+        )
+        object.__setattr__(
+            self, "numeros_empresa", frozenset(_chave(n) for n in self.numeros_empresa)
         )
         if self.alerta_numero is not None:
             object.__setattr__(self, "alerta_numero", _chave(self.alerta_numero))
@@ -101,6 +109,14 @@ def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> Configuracao:
         modo=modo,
         numeros_liberados=frozenset(numeros),
         alerta_numero=_numero_opcional(ambiente, "ALERTA_NUMERO"),
+        numeros_empresa=frozenset(
+            n
+            for n in (
+                _numero_opcional(ambiente, "WHATSAPP_NUMERO_EMPRESA"),
+                _numero_opcional(ambiente, "ALERTA_REMETENTE"),
+            )
+            if n is not None
+        ),
     )
 
 
@@ -120,7 +136,18 @@ def decidir(mensagem: Mensagem, config: Configuracao) -> Decisao:
     e números que já têm conversa no banco. Gravar não é responder: quem pode
     receber resposta é pode_responder.
     """
-    liberado = _chave(mensagem.telefone) in config.numeros_liberados
+    chave = _chave(mensagem.telefone)
+    liberado = chave in config.numeros_liberados
+
+    # Um número da corretora falando com outro (ex.: o chip do alerta e o
+    # principal) nunca vira lead, nem liberado. Pelo telefone, e não só na
+    # mensagem recebida: o eco para esses números também fica de fora.
+    if chave in config.numeros_empresa:
+        return Decisao.IGNORAR
+    # A corretora no número dos alertas: o que vale dela são os comandos,
+    # já tratados antes no webhook. O resto é conversa dela, não de lead.
+    if chave == config.alerta_numero and not liberado:
+        return Decisao.IGNORAR
 
     if mensagem.autor == "corretora":
         # Eco: a corretora escreveu pelo app. Pelo número principal ela fala

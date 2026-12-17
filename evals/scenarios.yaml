@@ -157,6 +157,7 @@ scenarios:
     messages: ["no de Interlagos"]
     # The day comes from consultar_horarios_plantao on the run date, so it is not checked here.
     expect: {handoff: visita_escolhida, goal: null, reply_mentions: ["11h", "Interlagos"]}
+    runs: 3
 
   - id: third_price_insistence
     history:
@@ -166,3 +167,4 @@ scenarios:
       - {autor: agente, texto: "Entendo! Sem a análise eu não consigo te passar um número. Se quiser, te mando a lista de documentos pra análise on-line, ou te ofereço dois horários de visita. Qual prefere?"}
     messages: ["não quero nada disso, só quero saber o valor da parcela"]
     expect: {handoff: insistiu_em_valor, goal: null, reply_mentions: ["Corretora Branca"]}
+    runs: 3

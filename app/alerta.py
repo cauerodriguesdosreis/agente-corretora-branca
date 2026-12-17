@@ -10,16 +10,19 @@ Variáveis de ambiente, opcionais, em E.164 (validadas na subida):
 - ALERTA_REMETENTE: número da YCloud que envia o alerta. Vazia, vale
   WHATSAPP_NUMERO_EMPRESA.
 
-Mensagem de texto livre só chega se quem recebe falou com o remetente nas
-últimas 24 h (janela de atendimento do WhatsApp); fora dela a YCloud recusa,
-e a falha vai para o log sem atrapalhar a ponte.
+O alerta sai pelo modelo alerta_passagem, aprovado pela Meta, porque texto
+livre só chega se quem recebe falou com o remetente nas últimas 24 h (janela
+de atendimento do WhatsApp). Se o modelo for recusado (ainda não aprovado,
+nome errado), vai o texto livre, que chega dentro da janela. Falha nos dois
+vai para o log sem atrapalhar a ponte.
 """
 
+import asyncio
 import os
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
-from app import ycloud
+from app import repositorio, ycloud
 from app.elegibilidade import mascarar
 from app.ycloud import E164
 
@@ -37,7 +40,16 @@ MOTIVOS = {
     "sem_horario": "nenhum horário oferecido serviu; combine o horário com o cliente",
 }
 
+# Modelo cadastrado na YCloud, na conta do remetente. Corpo:
+# "Novo atendimento passado para você: {{1}}, número {{2}}. Motivo: {{3}}.
+# Abra a conversa com o cliente para continuar."
+MODELO = "alerta_passagem"
+SEM_NOME = "(sem nome)"
+# A Meta recusa variável com quebra de linha, tab ou mais de 4 espaços seguidos.
+MAX_VARIAVEL = 120
+
 EnviarDe = Callable[..., Awaitable[str]]
+BuscarNome = Callable[[str], Awaitable[str | None]]
 
 
 @dataclass(frozen=True)
@@ -59,6 +71,25 @@ def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> ConfiguracaoA
     return ConfiguracaoAlerta(numero=numero, remetente=remetente)
 
 
+def motivo_do_alerta(motivo: str, detalhe: dict[str, str] | None = None) -> str:
+    """O motivo como a corretora lê, numa linha, com a visita ou a preferência quando houver."""
+    texto = MOTIVOS.get(motivo, motivo)
+    if detalhe and "local" in detalhe:
+        texto += f": {detalhe['dia']}, às {detalhe['horario']}, no plantão de {detalhe['local']}"
+    elif detalhe and "preferencia" in detalhe:
+        texto += f". Prefere: {detalhe['preferencia']}"
+    return texto
+
+
+def variaveis_do_modelo(telefone: str, nome: str | None, motivo: str, detalhe: dict[str, str] | None = None) -> list[str]:
+    return [_variavel(nome or SEM_NOME), telefone, _variavel(motivo_do_alerta(motivo, detalhe))]
+
+
+def _variavel(texto: str) -> str:
+    limpo = " ".join(texto.split()) or SEM_NOME
+    return limpo if len(limpo) <= MAX_VARIAVEL else limpo[: MAX_VARIAVEL - 1].rstrip() + "…"
+
+
 def texto_do_alerta(telefone: str, motivo: str, detalhe: dict[str, str] | None = None) -> str:
     linhas = [
         "Passagem do agente 🔔",
@@ -78,18 +109,43 @@ async def alertar_corretora(
     detalhe: dict[str, str] | None = None,
     *,
     enviar: EnviarDe | None = None,
+    enviar_modelo: EnviarDe | None = None,
+    buscar_nome: BuscarNome | None = None,
     ambiente: Mapping[str, str] | None = None,
 ) -> None:
-    """Manda o alerta, se configurado. Erro de envio sobe para quem chama registrar."""
+    """Manda o alerta, se configurado: modelo primeiro, texto se o modelo falhar.
+
+    Erro nos dois sobe para quem chama registrar.
+    """
     config = ler_configuracao(ambiente)
+    numero = mascarar(telefone)
     if config.numero is None:
-        print(f"Alerta: ALERTA_NUMERO vazio, nada enviado {mascarar(telefone)}")
+        print(f"Alerta: ALERTA_NUMERO vazio, nada enviado {numero}")
         return
     if config.numero == config.remetente:
         # Mandar para si mesmo não notifica ninguém (e a YCloud recusa).
-        print(f"Alerta: remetente igual ao destinatário, nada enviado {mascarar(telefone)}")
+        print(f"Alerta: remetente igual ao destinatário, nada enviado {numero}")
         return
+    nome = await (buscar_nome or _nome_no_banco)(telefone)
+    try:
+        await (enviar_modelo or ycloud.enviar_modelo)(
+            config.numero, MODELO, variaveis_do_modelo(telefone, nome, motivo, detalhe), remetente=config.remetente
+        )
+        print(f"Alerta enviado à corretora: {motivo} {numero}")
+        return
+    except Exception as erro:
+        status = getattr(getattr(erro, "response", None), "status_code", None)
+        print(f"Alerta: modelo recusado ({type(erro).__name__}{f' status={status}' if status else ''}), vai como texto {numero}")
     await (enviar or ycloud.enviar_texto)(
         config.numero, texto_do_alerta(telefone, motivo, detalhe), remetente=config.remetente
     )
-    print(f"Alerta enviado à corretora: {motivo} {mascarar(telefone)}")
+    print(f"Alerta enviado à corretora como texto: {motivo} {numero}")
+
+
+async def _nome_no_banco(telefone: str) -> str | None:
+    # Sem o nome o alerta ainda sai: falha no banco não pode calar o aviso.
+    try:
+        return await asyncio.to_thread(repositorio.executar, repositorio.nome_do_lead, telefone)
+    except Exception as erro:
+        print(f"Alerta: nome do lead não lido ({type(erro).__name__}) {mascarar(telefone)}")
+        return None

@@ -22,6 +22,7 @@ from app.repositorio import (
     aplicar_comando,
     conectar,
     estado_da_conversa,
+    nome_do_lead,
     passar_para_corretora,
     registrar_envio,
     salvar_mensagem,
@@ -287,6 +288,14 @@ def test_envio_do_agente_nao_muda_o_estado_e_nao_duplica(conexao, exemplo):
 
     assert contar(conexao, "mensagens") == 2
     assert estado_da_conversa(conexao, TELEFONE) == "agente"
+
+
+def test_nome_do_lead(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, msg)
+
+    assert nome_do_lead(conexao, msg.telefone) == msg.nome
+    assert nome_do_lead(conexao, "+5511900000000") is None
 
 
 def test_agente_enviou_desde(conexao, exemplo):

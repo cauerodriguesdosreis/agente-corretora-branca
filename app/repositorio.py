@@ -362,6 +362,12 @@ def passar_para_corretora(
     return cursor.rowcount > 0
 
 
+def nome_do_lead(conexao: psycopg.Connection, telefone: str) -> str | None:
+    """Nome do perfil do WhatsApp do lead, se ele tiver."""
+    linha = conexao.execute("SELECT nome FROM leads WHERE telefone = %s", (telefone,)).fetchone()
+    return linha[0] if linha else None
+
+
 def registrar_envio(conexao: psycopg.Connection, telefone: str, wamid: str, texto: str) -> None:
     """Grava um balão que o agente enviou, com o wamid que a YCloud devolveu.
 

@@ -69,6 +69,7 @@ flowchart LR
     IN -->|continue| LLM[LLM with tool calling<br/>OpenAI-compatible provider]
     LLM -->|consultar_regioes| Sheets[(Broker's spreadsheets:<br/>regions, sales-stand schedule,<br/>documents by income)]
     LLM -->|passar_para_corretora| Alert
+    LLM -->|registrar_lead| DB
     LLM --> OUT{Outbound<br/>guardrail}
     OUT -->|allowed| WA
     OUT -->|blocked| Alert
@@ -78,6 +79,7 @@ flowchart LR
 - **Channel:** WhatsApp Cloud API through a BSP (YCloud), with Coexistence on the broker's **main number**, so she keeps answering in the WhatsApp Business app and in WhatsApp Web ([ADR 0006](docs/adr/0006-main-number-via-coexistence.md)).
 - **Eligibility lock:** the main number also carries personal chats, past clients and open negotiations. Before anything is saved, [`app/elegibilidade.py`](app/elegibilidade.py) decides whether the agent may touch a message. In `teste` mode only the numbers in `NUMEROS_LIBERADOS` pass; in `producao` mode, leads from a Click-to-WhatsApp ad and numbers that already have a conversation pass too. Everything else gets a 200, is not saved, and leaves only the event type and a masked number in the log. The broker's own replies from the app (echoes) only update existing conversations, and history and contact sync events are ignored.
 - **Kill switch:** the broker (`ALERTA_NUMERO`) or a tester (`NUMEROS_LIBERADOS`) sends `PARAR AGENTE`, `LIGAR AGENTE` or `STATUS AGENTE` on WhatsApp, in any mode and at any hour. The state lives in the `controle_agente` table, not in a Render variable, so it acts on the next balloon without a redeploy. Switched off, lead messages are still saved and nothing is sent; switching on lists the conversations nobody answered, with a `wa.me` link each, and the agent catches up on those within WhatsApp's 24 h window, starting with an apology; `STATUS AGENTE` shows the same list ([ADR 0007](docs/adr/0007-kill-switch-by-whatsapp-command.md)).
+- **Lead record:** the `registrar_lead` tool fills in what the lead tells along the way: stage, whether the income is joint, kind of job, gross income, where they live and where they want to live. Closed lists, a numeric and bounded income, and no field for ID numbers. The tool only validates; the code saves the fields sent and nothing else, and a database failure never holds back the reply. The lead's status (`ativo`, `escalado`, `nutricao`) is set by the code at hand-off, never by the model. A round with only this tool does not use up the two tool rounds, once per turn.
 - **Alerts:** every hand-off sends the broker the lead's number, the reason and, for a visit, the day, time and stand ([`app/alerta.py`](app/alerta.py)). `ALERTA_NUMERO` receives them and `ALERTA_REMETENTE` sends them (default `WHATSAPP_NUMERO_EMPRESA`). A free-text WhatsApp message only arrives if the receiving number wrote to the sender in the last 24 hours.
 - **Service:** Python and FastAPI, deployed on Render.
 - **Model:** LLM with tool calling through any provider with an OpenAI-compatible Chat Completions API, set by environment variables.

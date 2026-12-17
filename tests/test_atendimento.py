@@ -59,6 +59,8 @@ class BancoFalso:
         self.passagens: list[tuple] = []
         self.relogio = DE_DIA
         self.ligado = True  # controle_agente
+        self.fichas: list[tuple] = []
+        self.falhar_na_ficha = False
 
     def executar(self, funcao, *args):
         return getattr(self, funcao.__name__)(*args)
@@ -87,6 +89,12 @@ class BancoFalso:
 
     def registrar_envio(self, telefone, wamid, texto):
         self.linhas.append(Linha(telefone, wamid, "agente", "text", texto, self.relogio))
+
+    def atualizar_lead(self, telefone, campos, status, motivo_nutricao):
+        if self.falhar_na_ficha:
+            raise RuntimeError("banco fora do ar")
+        self.fichas.append((telefone, campos, status, motivo_nutricao))
+        return [*(campos or {}), *(["status", "motivo_nutricao"] if status else [])]
 
     def agente_enviou_desde(self, telefone, texto, desde):
         return any(
@@ -669,3 +677,110 @@ async def test_retomada_que_vira_passagem_pede_desculpa_antes_da_ponte(banco):
 
     assert [t for _, t in envio.enviados] == [DESCULPA, *ponte(HandoffReason.HUMAN_REQUEST)]
     assert [m for _, m, _ in alerta.alertas] == ["human_request"]
+
+
+# --- ficha do lead (registrar_lead) --------------------------------------------------
+
+
+def pede_registro(argumentos, conteudo="Perfeito!\n\nVocê trabalha registrado?"):
+    chamada = SimpleNamespace(id="r", type="function", function=SimpleNamespace(name="registrar_lead", arguments=argumentos))
+    return SimpleNamespace(content=conteudo, tool_calls=[chamada])
+
+
+class IAQueRegistra(IAFalsa):
+    def __init__(self, argumentos):
+        super().__init__()
+        self.argumentos = argumentos
+
+    def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+        self.chamadas.append(list(mensagens))
+        return pede_registro(self.argumentos)
+
+
+async def test_ficha_do_lead_e_gravada_e_o_log_so_leva_os_nomes(banco, envio, capsys):
+    banco.gravar_do_lead("Oi")
+    banco.registrar_envio(LEAD, "wamid.antes", "Vai ser só no seu nome?")
+    ia = IAQueRegistra('{"composicao_renda": "composta", "renda_bruta": 4321.5, "regiao_atual": "Grajaú"}')
+
+    await processar(banco.gravar_do_lead("Junto com meu marido, ganho 4321,50"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert banco.fichas == [
+        (LEAD, {"composicao_renda": "composta", "renda_bruta": 4321.5, "regiao_atual": "Grajaú"}, None, None)
+    ]
+    assert [t for _, t in envio.enviados] == ["Perfeito!", "Você trabalha registrado?"]
+    log = capsys.readouterr().out
+    assert f"Ficha do lead: campos=composicao_renda,renda_bruta,regiao_atual {NUMERO_MASCARADO}" in log
+    assert "4321" not in log and "Grajaú" not in log and "composta" not in log
+    assert LEAD not in log
+
+
+async def test_falha_ao_gravar_a_ficha_nao_impede_a_resposta(banco, envio, capsys):
+    banco.gravar_do_lead("Oi")
+    banco.registrar_envio(LEAD, "wamid.antes", "Vai ser só no seu nome?")
+    banco.falhar_na_ficha = True
+
+    await processar(
+        banco.gravar_do_lead("Só eu"), espera=0, llm=IAQueRegistra('{"composicao_renda": "individual"}'), enviar=envio, agora=lambda: DE_DIA
+    )
+
+    assert [t for _, t in envio.enviados] == ["Perfeito!", "Você trabalha registrado?"]
+    log = capsys.readouterr().out
+    assert f"Falha ao gravar a ficha do lead: RuntimeError {NUMERO_MASCARADO}" in log
+    assert "Agente respondeu: 2 balão(ões)" in log
+
+
+async def test_sem_dado_novo_nao_mexe_na_ficha(banco, ia, envio, atender):
+    await atender(banco.gravar_do_lead("Oi"))
+
+    assert banco.fichas == []
+
+
+async def test_passagem_grava_o_lead_como_escalado(banco, ia, envio, atender):
+    await atender(banco.gravar_do_lead("Quero falar com a corretora"))
+
+    assert banco.fichas == [(LEAD, None, "escalado", None)]
+
+
+async def test_nome_sujo_grava_nutricao_com_restricao_nome(banco, ia, envio, atender):
+    await atender(banco.gravar_do_lead("Meu nome está sujo"))
+
+    assert banco.passagens[0][1] == "name_restriction"
+    assert banco.fichas == [(LEAD, None, "nutricao", "restricao_nome")]
+
+
+async def test_passagem_pela_ia_grava_a_ficha_e_depois_o_status(banco, envio):
+    banco.gravar_do_lead("Oi")
+    banco.registrar_envio(LEAD, "wamid.antes", "Fica melhor de manhã ou à tarde?")
+
+    class IAQueRegistraEPassa(IAFalsa):
+        def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+            chamadas = [
+                SimpleNamespace(id="r", type="function", function=SimpleNamespace(name="registrar_lead", arguments='{"vinculo": "clt"}')),
+                SimpleNamespace(id="p", type="function", function=SimpleNamespace(name="passar_para_corretora", arguments='{"motivo": "irritado"}')),
+            ]
+            return SimpleNamespace(content=None, tool_calls=chamadas)
+
+    await processar(banco.gravar_do_lead("Já disse que sou CLT!"), espera=0, llm=IAQueRegistraEPassa(), enviar=envio, agora=lambda: DE_DIA)
+
+    assert banco.fichas == [(LEAD, {"vinculo": "clt"}, None, None), (LEAD, None, "escalado", None)]
+    assert banco.passagens == [(LEAD, "irritado", None)]
+
+
+async def test_falha_ao_gravar_o_status_nao_impede_a_ponte_nem_o_alerta(banco, envio):
+    banco.falhar_na_ficha = True
+    alerta = AlertaFalso()
+
+    await processar(
+        banco.gravar_do_lead("Sou aposentado"), espera=0, llm=IAFalsa(), enviar=envio, agora=lambda: DE_DIA, alertar=alerta
+    )
+
+    assert [t for _, t in envio.enviados] == [APRESENTACAO, *ponte(HandoffReason.SPECIAL_CASE)]
+    assert alerta.alertas == [(LEAD, "special_case", None)]
+
+
+async def test_passagem_que_nao_aconteceu_nao_muda_o_status(banco, ia, envio, atender):
+    banco.gravar_do_lead("Oi")
+    banco.estados[LEAD] = "corretora"
+    await atender(banco.gravar_do_lead("Meu nome está sujo"))
+
+    assert banco.fichas == []

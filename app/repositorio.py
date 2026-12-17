@@ -10,6 +10,7 @@ from datetime import datetime
 from enum import Enum
 
 import psycopg
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from app.controle import Comando, Pendente
@@ -360,6 +361,52 @@ def passar_para_corretora(
         (motivo, Jsonb(detalhe) if detalhe is not None else None, telefone),
     )
     return cursor.rowcount > 0
+
+
+# Campos da ficha que registrar_lead pode preencher (app/ferramentas.py). Lista
+# fechada: o nome da coluna vai no SQL, então nada fora dela passa.
+CAMPOS_DO_LEAD = ("estagio", "composicao_renda", "vinculo", "renda_bruta", "regiao_atual", "regiao_interesse")
+STATUS_DO_LEAD = ("ativo", "escalado", "nutricao")
+
+
+def atualizar_lead(
+    conexao: psycopg.Connection,
+    telefone: str,
+    campos: dict | None = None,
+    status: str | None = None,
+    motivo_nutricao: str | None = None,
+) -> list[str]:
+    """Grava na ficha do lead só o que veio; o resto fica como está. Devolve os nomes gravados.
+
+    Upsert pelo telefone, que vem do atendimento e nunca da IA. status e
+    motivo_nutricao são do código (passagem), não de registrar_lead.
+    """
+    valores = {nome: valor for nome, valor in (campos or {}).items() if valor is not None}
+    desconhecidos = set(valores) - set(CAMPOS_DO_LEAD)
+    if desconhecidos:
+        # Só a contagem: o nome poderia ser texto que a IA inventou.
+        raise ValueError(f"{len(desconhecidos)} campo(s) fora da ficha do lead")
+    if status is not None:
+        if status not in STATUS_DO_LEAD:
+            raise ValueError(f"status deve ser um de: {', '.join(STATUS_DO_LEAD)}")
+        valores["status"] = status
+        # Junto com o status, sempre: um lead que sai da nutrição não leva o motivo antigo.
+        valores["motivo_nutricao"] = motivo_nutricao
+    if not valores:
+        return []
+    colunas = [sql.Identifier(nome) for nome in valores]
+    conexao.execute(
+        sql.SQL(
+            "INSERT INTO leads (telefone, {colunas}) VALUES (%s, {marcas}) "
+            "ON CONFLICT (telefone) DO UPDATE SET {trocas}"
+        ).format(
+            colunas=sql.SQL(", ").join(colunas),
+            marcas=sql.SQL(", ").join(sql.Placeholder() * len(colunas)),
+            trocas=sql.SQL(", ").join(sql.SQL("{0} = EXCLUDED.{0}").format(c) for c in colunas),
+        ),
+        (telefone, *valores.values()),
+    )
+    return list(valores)
 
 
 def nome_do_lead(conexao: psycopg.Connection, telefone: str) -> str | None:

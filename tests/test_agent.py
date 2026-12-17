@@ -483,3 +483,114 @@ def test_mensagem_de_sistema_termina_com_a_data_de_hoje(monkeypatch):
     sistema = ia.chamadas[0][0]["content"]
     assert sistema.startswith(prompt_do_sistema())
     assert sistema.endswith("\n\nHoje é quarta-feira, 16/12/2026.")
+
+
+# --- registrar_lead ------------------------------------------------------------------
+
+
+def test_rodada_so_de_registro_nao_gasta_as_rodadas_de_ferramentas():
+    ia = IAFalsa(
+        pede(("r", "registrar_lead", '{"vinculo": "clt"}')),
+        pede(("1", "consultar_regioes", "{}")),
+        pede(("2", "consultar_documentos", '{"tipo_renda": "CLT"}')),
+        "Maravilha!",
+    )
+
+    turno = respond(["Sou registrado, o que preciso?"], history=JA_CONVERSANDO, llm=ia)
+
+    # A rodada do registro é a extra: as duas de consulta continuam valendo.
+    assert ia.escolhas == ["auto", "auto", "auto", "none"]
+    assert turno.text == "Maravilha!"
+    assert turno.lead == {"vinculo": "clt"}
+    assert turno.rodadas == 3
+
+
+def test_so_uma_rodada_extra_de_registro_por_turno():
+    ia = IAFalsa(
+        pede(("r1", "registrar_lead", '{"vinculo": "clt"}')),
+        pede(("r2", "registrar_lead", '{"renda_bruta": 3000}')),
+        pede(("r3", "registrar_lead", '{"regiao_atual": "Grajaú"}')),
+        pede(("r4", "registrar_lead", '{"estagio": "primeiro_contato"}'), conteudo="Perfeito!"),
+    )
+
+    turno = respond(["Oi"], history=JA_CONVERSANDO, llm=ia)
+
+    # 1 extra + MAX_RODADAS_FERRAMENTAS; na quarta chamada, "none".
+    assert len(ia.chamadas) == MAX_RODADAS_FERRAMENTAS + 2
+    assert ia.escolhas[-1] == "none"
+    assert turno.text == "Perfeito!"
+    # O registro que veio com "none" é aproveitado sem nova chamada.
+    assert turno.lead == {
+        "vinculo": "clt",
+        "renda_bruta": 3000.0,
+        "regiao_atual": "Grajaú",
+        "estagio": "primeiro_contato",
+    }
+
+
+def test_registro_junto_com_texto_nao_chama_a_ia_de_novo():
+    ia = IAFalsa(pede(("r", "registrar_lead", '{"composicao_renda": "composta"}'), conteudo="Perfeito!\n\nVocê trabalha registrado?"))
+
+    turno = respond(["Vou juntar com meu marido"], history=JA_CONVERSANDO, llm=ia)
+
+    assert len(ia.chamadas) == 1
+    assert turno.baloes == ["Perfeito!", "Você trabalha registrado?"]
+    assert turno.lead == {"composicao_renda": "composta"}
+    assert turno.ferramentas == ["registrar_lead"]
+
+
+def test_registro_com_texto_ainda_passa_pelo_check_outbound():
+    ia = IAFalsa(pede(("r", "registrar_lead", '{"renda_bruta": 3000}'), conteudo="A parcela fica em R$ 500"))
+
+    turno = respond(["Ganho 3 mil"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is HandoffReason.BLOCKED_DRAFT
+    assert "500" not in turno.text
+    # Rascunho bloqueado também é passagem: o que o lead contou vai junto.
+    assert turno.lead == {"renda_bruta": 3000.0}
+
+
+def test_turno_que_termina_em_passagem_leva_os_dados_do_lead():
+    ia = IAFalsa(
+        pede(
+            ("r", "registrar_lead", '{"regiao_interesse": "Interlagos"}'),
+            ("p", "passar_para_corretora", '{"motivo": "irritado"}'),
+        )
+    )
+
+    turno = respond(["Já falei que é Interlagos!!"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is HandoffReason.ANGRY
+    assert turno.lead == {"regiao_interesse": "Interlagos"}
+    assert len(ia.chamadas) == 1
+
+
+def test_registro_invalido_volta_erro_e_nao_entra_na_ficha():
+    ia = IAFalsa(pede(("r", "registrar_lead", '{"renda_bruta": "três mil"}')), "Perfeito!")
+
+    turno = respond(["Ganho três mil"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.lead is None
+    assert "renda_bruta deve ser um número" in ia.chamadas[1][-1]["content"]
+
+
+def test_registro_mais_novo_vence_campo_a_campo():
+    ia = IAFalsa(
+        pede(
+            ("a", "registrar_lead", '{"renda_bruta": 3000, "vinculo": "clt"}'),
+            ("b", "registrar_lead", '{"renda_bruta": 3200}'),
+        ),
+        "Anotado!",
+    )
+
+    assert respond(["Na verdade 3200"], history=JA_CONVERSANDO, llm=ia).lead == {"renda_bruta": 3200.0, "vinculo": "clt"}
+
+
+def test_log_do_registro_nao_leva_os_valores(capsys):
+    ia = IAFalsa(pede(("r", "registrar_lead", '{"renda_bruta": 4321, "regiao_atual": "Grajaú"}')), "Perfeito!")
+
+    respond(["Ganho 4321 e moro no Grajaú"], history=JA_CONVERSANDO, llm=ia)
+
+    log = capsys.readouterr().out
+    assert "Ferramentas: rodadas=1 chamadas=registrar_lead" in log
+    assert "4321" not in log and "Grajaú" not in log

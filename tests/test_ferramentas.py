@@ -14,8 +14,10 @@ from app.ferramentas import (
     consultar_regioes,
     executar,
     nao_encontrou,
+    dados_do_lead,
     passar_para_corretora,
     pedido_de_passagem,
+    registrar_lead,
 )
 from app.guardrails import SAO_PAULO
 
@@ -393,9 +395,78 @@ def test_pedido_de_passagem_so_com_resultado_valido():
     assert pedido_de_passagem("consultar_regioes", ok) is None
 
 
+# --- registrar_lead -----------------------------------------------------------------
+
+
+def test_registrar_lead_devolve_so_os_campos_enviados_ja_normalizados():
+    resultado = registrar_lead(vinculo="CLT", renda_bruta=3500, regiao_atual="  Grajaú  ")
+
+    assert resultado == {"registrado": {"vinculo": "clt", "renda_bruta": 3500.0, "regiao_atual": "Grajaú"}}
+
+
+def test_registrar_lead_aceita_as_listas_sem_acento_e_com_espaco():
+    resultado = registrar_lead(estagio="Já fez análise", composicao_renda="Composta", vinculo="servidor publico")
+
+    assert resultado["registrado"] == {
+        "estagio": "ja_fez_analise",
+        "composicao_renda": "composta",
+        "vinculo": "servidor_publico",
+    }
+
+
+@pytest.mark.parametrize(
+    "argumentos, erro",
+    [
+        ('{"vinculo": "bolsista"}', "vinculo deve ser um de"),
+        ('{"estagio": "quase"}', "estagio deve ser um de"),
+        ('{"renda_bruta": "3500"}', "renda_bruta deve ser um número"),
+        ('{"renda_bruta": true}', "renda_bruta deve ser um número"),
+        ('{"renda_bruta": 0}', "entre 1 e"),
+        ('{"renda_bruta": -2000}', "entre 1 e"),
+        ('{"renda_bruta": 350000}', "entre 1 e"),
+        ('{"renda_bruta": NaN}', "entre 1 e"),
+        ('{"regiao_atual": "CPF 12345678900"}', "regiao_atual deve ser"),
+        ('{"regiao_interesse": "' + "Zona Sul " * 10 + '"}', "regiao_interesse deve ser"),
+        ("{}", "nenhum dado"),
+        ('{"regiao_atual": "  "}', "nenhum dado"),
+    ],
+)
+def test_registrar_lead_valor_invalido_volta_erro_para_a_ia(argumentos, erro):
+    assert erro in json.loads(executar("registrar_lead", argumentos))["erro"]
+
+
+@pytest.mark.parametrize("campo", ["cpf", "rg", "documento", "telefone", "status", "motivo_nutricao"])
+def test_registrar_lead_nao_tem_campo_de_documento_telefone_nem_status(campo):
+    resultado = json.loads(executar("registrar_lead", json.dumps({campo: "x", "vinculo": "clt"})))
+
+    assert resultado == {"erro": "argumentos inválidos para registrar_lead"}
+
+
+def test_dados_do_lead_so_com_resultado_valido():
+    ok = executar("registrar_lead", '{"vinculo": "clt"}')
+    erro = executar("registrar_lead", '{"vinculo": "bolsista"}')
+
+    assert dados_do_lead("registrar_lead", ok) == {"vinculo": "clt"}
+    assert dados_do_lead("registrar_lead", erro) is None
+    assert dados_do_lead("passar_para_corretora", ok) is None
+
+
+def test_listas_do_registrar_lead_batem_com_o_schema_sql():
+    schema = (ferramentas.PASTA_DADOS.parent.parent / "db" / "schema.sql").read_text(encoding="utf-8")
+    for opcoes in (ferramentas.ESTAGIOS, ferramentas.COMPOSICOES_RENDA, ferramentas.VINCULOS):
+        assert ", ".join(f"'{o}'" for o in opcoes) in schema
+    assert f"renda_bruta <= {ferramentas.MAX_RENDA_BRUTA}" in schema
+
+
 def test_schemas_batem_com_as_funcoes():
     nomes = [f["function"]["name"] for f in FERRAMENTAS]
-    assert nomes == ["consultar_regioes", "consultar_documentos", "consultar_horarios_plantao", "passar_para_corretora"]
+    assert nomes == [
+        "consultar_regioes",
+        "consultar_documentos",
+        "consultar_horarios_plantao",
+        "passar_para_corretora",
+        "registrar_lead",
+    ]
     for ferramenta in FERRAMENTAS:
         assert ferramenta["type"] == "function"
         assert ferramenta["function"]["description"]

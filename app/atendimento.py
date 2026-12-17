@@ -19,7 +19,7 @@ from app.agent import APRESENTACAO, TIPOS_ANEXO, Turno, descrever, respond
 from app.elegibilidade import mascarar
 from app.controle import Pendente
 from app.eventos import Mensagem
-from app.guardrails import SAO_PAULO, SERVICE_END, within_service_hours
+from app.guardrails import SAO_PAULO, SERVICE_END, HandoffReason, within_service_hours
 from app.llm import ClienteLLM, LimiteDoProvedor, ler_limite_historico
 from app.repositorio import Registro
 
@@ -39,6 +39,13 @@ DESCULPA = "Desculpa a demora pra te responder! 😊"
 # Uma conversa de cada vez, com folga entre elas: dez retomadas juntas
 # estourariam o limite de requisições por minuto do provedor da IA.
 ESPACO_RETOMADA_SEGUNDOS = 10
+
+# Status do lead na passagem (decidido aqui, nunca pela IA): nome sujo não
+# consegue crédito agora, então fica em nutrição até limpar o nome; o resto
+# está pronto para a corretora.
+ESCALADO = "escalado"
+NUTRICAO = "nutricao"
+MOTIVOS_DE_NUTRICAO = {HandoffReason.NAME_RESTRICTION: "restricao_nome"}
 
 Enviar = Callable[[str, str], Awaitable[str]]
 Alertar = Callable[[str, str, dict | None], Awaitable[None]]
@@ -96,6 +103,10 @@ async def processar(
             )
             return
 
+        # Antes de qualquer desistência: o que o lead contou vale mesmo se a
+        # resposta não sair (mensagem mais nova, corretora assumiu).
+        await _salvar_lead(telefone, numero, turno.lead)
+
         if turno.handoff is not None:
             # Desligado durante a IA: nem passa. A conversa fica com o agente
             # e a última mensagem é do lead, então entra na conta do LIGAR
@@ -110,6 +121,10 @@ async def processar(
                 return
             regra = f" regra={turno.rule}" if turno.rule else ""
             print(f"Passagem para a corretora: {turno.handoff.value}{regra} {numero}")
+            motivo_nutricao = MOTIVOS_DE_NUTRICAO.get(turno.handoff)
+            await _salvar_lead(
+                telefone, numero, status=NUTRICAO if motivo_nutricao else ESCALADO, motivo_nutricao=motivo_nutricao
+            )
             if retomada:
                 turno = replace(turno, baloes=com_desculpa(turno.baloes))
             await _passar(telefone, turno, enviar, alertar, numero)
@@ -205,6 +220,27 @@ def inicio_fora_do_horario(momento: datetime) -> datetime:
     local = momento.astimezone(SAO_PAULO)
     dia = local.date() if local.time() >= SERVICE_END else local.date() - timedelta(days=1)
     return datetime.combine(dia, SERVICE_END, tzinfo=SAO_PAULO)
+
+
+async def _salvar_lead(
+    telefone: str,
+    numero: str,
+    campos: dict | None = None,
+    status: str | None = None,
+    motivo_nutricao: str | None = None,
+) -> None:
+    """Grava a ficha do lead sem nunca impedir a resposta: falha vai só para o log.
+
+    No log, só os nomes dos campos: renda e região são dados do lead.
+    """
+    if not campos and status is None:
+        return
+    try:
+        gravados = await _banco(repositorio.atualizar_lead, telefone, campos, status, motivo_nutricao)
+    except Exception as erro:
+        print(f"Falha ao gravar a ficha do lead: {_resumo_do_erro(erro)} {numero}")
+        return
+    print(f"Ficha do lead: campos={','.join(gravados)} {numero}")
 
 
 async def _ainda_e_a_vez(mensagem: Mensagem, numero: str) -> bool:

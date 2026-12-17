@@ -10,6 +10,9 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    consultar as ferramentas (app/ferramentas.py) por até MAX_RODADAS_FERRAMENTAS
    rodadas; na seguinte, tool_choice "none" obriga a responder em texto.
    passar_para_corretora válida encerra o turno: vai a ponte do motivo.
+   registrar_lead só confere os dados do lead; quem grava é o atendimento,
+   com o Turno.lead. Uma rodada só dela não gasta as MAX_RODADAS_FERRAMENTAS
+   (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
    resposta final da IA ou a ponte fixa.
@@ -37,6 +40,9 @@ APRESENTACAO = (
 # Mais que isso é a IA andando em círculo, e cada rodada é uma requisição a
 # mais na cota do provedor e segundos a mais com o lead esperando.
 MAX_RODADAS_FERRAMENTAS = 2
+# Uma rodada só de registrar_lead fica fora das MAX_RODADAS_FERRAMENTAS, mas
+# só uma: sem isso, anotar a renda tirava a vez de consultar a agenda.
+RODADAS_SO_DE_REGISTRO = 1
 PREFIXO_CORRETORA = "(mensagem da corretora) "
 # Mídias que podem ser documento (foto do RG, PDF do holerite): check_inbound
 # trata como envio de documentos e a corretora assume.
@@ -69,6 +75,9 @@ class Turno:
     # Nomes das ferramentas chamadas, em ordem, e quantas rodadas houve.
     ferramentas: list[str] = field(default_factory=list)
     rodadas: int = 0
+    # Dados que o lead contou neste turno, já conferidos por registrar_lead
+    # (só os campos enviados). Vêm também no turno que termina em passagem.
+    lead: dict[str, Any] | None = None
 
 
 def descrever(tipo: str, texto: str | None) -> str:
@@ -104,21 +113,20 @@ def respond(
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
-    rascunho, nomes, rodadas, passagem = _conversar(cliente, _montar_chat(messages, history or (), limite))
-    if passagem is not None:
-        return _passagem_pedida_pela_ia(passagem, history or (), ferramentas=nomes, rodadas=rodadas)
-    rascunho = normalizar_saida(rascunho)
+    conversa = _conversar(cliente, _montar_chat(messages, history or (), limite))
+    extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
+    if conversa.passagem is not None:
+        return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
+    rascunho = normalizar_saida(conversa.texto)
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
-        return _passagem(
-            HandoffReason.BLOCKED_DRAFT, history or (), rule=verificacao.rule, ferramentas=nomes, rodadas=rodadas
-        )
+        return _passagem(HandoffReason.BLOCKED_DRAFT, history or (), rule=verificacao.rule, **extras)
 
     baloes = separar_baloes(rascunho)
     if baloes and primeiro_contato(history or ()):
         baloes = [APRESENTACAO, *baloes]
-    return Turno(text="\n\n".join(baloes), baloes=baloes, ferramentas=nomes, rodadas=rodadas)
+    return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
 
 
 def _passagem(
@@ -170,48 +178,79 @@ def primeiro_contato(history: Sequence[MensagemDaConversa]) -> bool:
     return not any(m.autor in ("agente", "corretora") for m in history)
 
 
-def _conversar(
-    cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]
-) -> tuple[str, list[str], int, dict[str, str] | None]:
+@dataclass
+class _Conversa:
+    texto: str = ""
+    nomes: list[str] = field(default_factory=list)
+    # Rodadas de ferramentas que houve, inclusive a só de registro.
+    rodadas: int = 0
+    passagem: dict[str, str] | None = None
+    lead: dict[str, Any] = field(default_factory=dict)
+
+
+def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> _Conversa:
     """Chama a IA, executa as ferramentas que ela pedir e devolve o texto final.
 
-    Devolve (texto, nomes das ferramentas chamadas, rodadas de ferramentas,
-    pedido de passagem). Uma chamada válida de passar_para_corretora encerra
-    o turno ali: a IA não é chamada de novo e quem fala com o lead é a ponte.
+    Uma chamada válida de passar_para_corretora encerra o turno ali: a IA não
+    é chamada de novo e quem fala com o lead é a ponte. registrar_lead que
+    vem junto com texto pronto (ou com tool_choice "none") é anotado sem
+    chamar a IA de novo: o texto é a resposta.
     LimiteDoProvedor e RespostaIncompleta sobem sem tratamento, como antes:
     quem chama (app/atendimento.py) registra e não responde.
     """
-    nomes: list[str] = []
-    rodadas = 0
-    passagem = None
-    while passagem is None:
-        escolha = "auto" if rodadas < MAX_RODADAS_FERRAMENTAS else "none"
+    conversa = _Conversa()
+    # Rodadas que contam para MAX_RODADAS_FERRAMENTAS.
+    contadas = 0
+    so_de_registro = 0
+    while conversa.passagem is None:
+        escolha = "auto" if contadas < MAX_RODADAS_FERRAMENTAS else "none"
         # As ferramentas vão mesmo com "none": há provedor que recusa mensagens
         # role "tool" num pedido sem tools.
         mensagem = cliente.chamar(chat, ferramentas.FERRAMENTAS, escolha)
         chamadas = getattr(mensagem, "tool_calls", None) or []
-        # Com "none", uma tool_call que venha mesmo assim é ignorada: o texto
-        # que veio junto (se veio) é a resposta.
-        if not chamadas or escolha == "none":
+        if not chamadas:
             break
-        rodadas += 1
+        so_registro = all(c.function.name == ferramentas.REGISTRAR_LEAD for c in chamadas)
+        if escolha == "none" or (so_registro and (mensagem.content or "").strip()):
+            # O texto que veio junto (se veio) é a resposta. Com "none", só o
+            # registro é aproveitado, por não pedir outra chamada; as outras
+            # ferramentas são ignoradas.
+            for chamada in chamadas:
+                if chamada.function.name == ferramentas.REGISTRAR_LEAD:
+                    _executar(chamada, conversa)
+            break
+        conversa.rodadas += 1
+        if so_registro and so_de_registro < RODADAS_SO_DE_REGISTRO:
+            so_de_registro += 1
+        else:
+            contadas += 1
         chat.append(_mensagem_assistant(mensagem.content, chamadas))
         for chamada in chamadas:
-            nome = chamada.function.name
-            resultado = ferramentas.executar(nome, chamada.function.arguments)
-            # Nome inventado pela IA não vai para o log: poderia carregar texto da conversa.
-            rotulo = nome if nome in ferramentas.NOMES else "desconhecida"
-            # ":vazio" mostra no log quando a IA procurou e não achou, sem
-            # expor o que ela procurou.
-            if ferramentas.nao_encontrou(resultado):
-                rotulo += ":vazio"
-            nomes.append(rotulo)
+            resultado = _executar(chamada, conversa)
             chat.append({"role": "tool", "tool_call_id": chamada.id, "content": resultado})
-            passagem = passagem or ferramentas.pedido_de_passagem(nome, resultado)
-    if rodadas:
+            conversa.passagem = conversa.passagem or ferramentas.pedido_de_passagem(chamada.function.name, resultado)
+    if conversa.nomes:
         # Só nomes e contagem: argumentos e resultados podem trazer dados do lead.
-        print(f"Ferramentas: rodadas={rodadas} chamadas={','.join(nomes)}")
-    return ("" if passagem else mensagem.content or ""), nomes, rodadas, passagem
+        print(f"Ferramentas: rodadas={conversa.rodadas} chamadas={','.join(conversa.nomes)}")
+    if conversa.passagem is None:
+        conversa.texto = mensagem.content or ""
+    return conversa
+
+
+def _executar(chamada: Any, conversa: _Conversa) -> str:
+    """Executa uma tool_call, anota o nome para o log e junta os dados do lead."""
+    nome = chamada.function.name
+    resultado = ferramentas.executar(nome, chamada.function.arguments)
+    # Nome inventado pela IA não vai para o log: poderia carregar texto da conversa.
+    rotulo = nome if nome in ferramentas.NOMES else "desconhecida"
+    # ":vazio" mostra no log quando a IA procurou e não achou, sem
+    # expor o que ela procurou.
+    if ferramentas.nao_encontrou(resultado):
+        rotulo += ":vazio"
+    conversa.nomes.append(rotulo)
+    # Chamada mais nova vence campo a campo: o lead corrigiu o que disse.
+    conversa.lead.update(ferramentas.dados_do_lead(nome, resultado) or {})
+    return resultado
 
 
 def _mensagem_assistant(conteudo: str | None, chamadas: Sequence[Any]) -> dict[str, Any]:

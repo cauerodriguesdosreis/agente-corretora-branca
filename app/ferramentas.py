@@ -1,5 +1,5 @@
-"""Ferramentas que a IA pode chamar: consultas às planilhas da corretora (app/dados/)
-e o pedido de passagem para a corretora.
+"""Ferramentas que a IA pode chamar: consultas às planilhas da corretora (app/dados/),
+o pedido de passagem para a corretora e a ficha do lead (registrar_lead).
 
 Funções puras, sem rede nem banco: leem os CSVs carregados na subida e
 devolvem só o que pode chegar ao lead. A IA não inventa região, documento
@@ -375,11 +375,88 @@ def pedido_de_passagem(nome: str, resultado_json: str) -> dict[str, str] | None:
     return resultado if "passagem" in resultado else None
 
 
+# --- dados do lead -----------------------------------------------------------------
+
+REGISTRAR_LEAD = "registrar_lead"
+# Respostas dos passos 1, 3 e 4 do roteiro (app/prompts/sistema.md). Lista
+# fechada: a corretora filtra por elas, e texto livre viraria dez grafias.
+ESTAGIOS = ("primeiro_contato", "ja_visitou", "ja_fez_analise")
+COMPOSICOES_RENDA = ("individual", "composta")
+VINCULOS = ("clt", "autonomo", "informal", "aposentado", "servidor_publico")
+# Acima disso é engano de digitação (centavos sem vírgula, renda anual) e não
+# renda mensal de quem procura o Minha Casa Minha Vida.
+MAX_RENDA_BRUTA = 100_000
+MAX_REGIAO = 60
+# CPF, RG, telefone e CEP têm cinco algarismos seguidos ou mais; bairro não.
+# Barra documento num campo de texto livre.
+_ALGARISMOS_DEMAIS = re.compile(r"\d{5,}")
+
+
+def registrar_lead(
+    estagio: str | None = None,
+    composicao_renda: str | None = None,
+    vinculo: str | None = None,
+    renda_bruta: Any = None,
+    regiao_atual: str | None = None,
+    regiao_interesse: str | None = None,
+) -> dict[str, Any]:
+    """Confere os dados que o lead contou; quem grava é o atendimento.
+
+    Só os campos enviados voltam: o atendimento atualiza esses e mantém o
+    resto. Status do lead e telefone nunca vêm daqui: o telefone é o da
+    conversa, e o status é decidido pelo código na passagem. Não há campo
+    para CPF, RG ou documento; argumento desconhecido vira erro em executar.
+    """
+    dados: dict[str, Any] = {}
+    for nome, valor, opcoes in (
+        ("estagio", estagio, ESTAGIOS),
+        ("composicao_renda", composicao_renda, COMPOSICOES_RENDA),
+        ("vinculo", vinculo, VINCULOS),
+    ):
+        bruto = _texto_opcional(nome, valor)
+        if bruto is None:
+            continue
+        escolhido = next((o for o in opcoes if _normalizar(o) == _normalizar(bruto).replace(" ", "_")), None)
+        if escolhido is None:
+            raise ValueError(f"{nome} deve ser um de: {', '.join(opcoes)}")
+        dados[nome] = escolhido
+    if renda_bruta is not None:
+        dados["renda_bruta"] = _renda(renda_bruta)
+    for nome, valor in (("regiao_atual", regiao_atual), ("regiao_interesse", regiao_interesse)):
+        texto = " ".join((_texto_opcional(nome, valor) or "").split())
+        if not texto:
+            continue
+        if len(texto) > MAX_REGIAO or _ALGARISMOS_DEMAIS.search(texto) or any(c in texto for c in "{}"):
+            raise ValueError(f"{nome} deve ser só o bairro, a região ou a cidade, curto (até {MAX_REGIAO} letras)")
+        dados[nome] = texto
+    if not dados:
+        raise ValueError("nenhum dado para registrar: mande só os campos que o lead contou")
+    return {"registrado": dados}
+
+
+def _renda(valor: Any) -> float:
+    # bool é int em Python: true não pode virar renda 1.
+    if isinstance(valor, bool) or not isinstance(valor, (int, float)):
+        raise ValueError("renda_bruta deve ser um número em reais, sem texto. Ex.: 3500")
+    if not 0 < valor <= MAX_RENDA_BRUTA:
+        raise ValueError(f"renda_bruta deve ser a renda mensal em reais, entre 1 e {MAX_RENDA_BRUTA}")
+    return round(float(valor), 2)
+
+
+def dados_do_lead(nome: str, resultado_json: str) -> dict[str, Any] | None:
+    """Os dados já conferidos, se a chamada foi registrar_lead sem erro."""
+    if nome != REGISTRAR_LEAD:
+        return None
+    resultado = json.loads(resultado_json)
+    return resultado.get("registrado") if isinstance(resultado, dict) else None
+
+
 _FUNCOES = {
     "consultar_regioes": consultar_regioes,
     "consultar_documentos": consultar_documentos,
     "consultar_horarios_plantao": consultar_horarios_plantao,
     "passar_para_corretora": passar_para_corretora,
+    REGISTRAR_LEAD: registrar_lead,
 }
 
 NOMES = frozenset(_FUNCOES)
@@ -494,6 +571,50 @@ FERRAMENTAS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["motivo"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": REGISTRAR_LEAD,
+            "description": (
+                "Anota na ficha do lead o que ele acabou de contar. Mande só os campos novos. "
+                "Chame na mesma vez de outra ferramenta ou junto com a sua resposta, nunca sozinha "
+                "se der para evitar. Não serve para CPF, RG nem documento."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "estagio": {
+                        "type": "string",
+                        "enum": list(ESTAGIOS),
+                        "description": "Resposta do passo 1: primeiro contato, já visitou ou já fez análise de crédito.",
+                    },
+                    "composicao_renda": {
+                        "type": "string",
+                        "enum": list(COMPOSICOES_RENDA),
+                        "description": "individual (só no nome dele) ou composta (junta renda com mais alguém).",
+                    },
+                    "vinculo": {
+                        "type": "string",
+                        "enum": list(VINCULOS),
+                        "description": "Como ele trabalha. clt é registrado, carteira assinada.",
+                    },
+                    "renda_bruta": {
+                        "type": "number",
+                        "description": "Renda bruta mensal em reais, só se o lead disse o número. Ex.: 3500.",
+                    },
+                    "regiao_atual": {
+                        "type": "string",
+                        "description": "Bairro, região ou cidade onde ele mora hoje. Ex.: Grajaú.",
+                    },
+                    "regiao_interesse": {
+                        "type": "string",
+                        "description": "Bairro, região ou zona onde ele quer morar. Ex.: Zona Sul.",
+                    },
+                },
+                "required": [],
             },
         },
     },

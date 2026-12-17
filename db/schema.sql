@@ -22,6 +22,27 @@ CREATE TABLE IF NOT EXISTS leads (
     criado_em      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Ficha do lead, preenchida pela ferramenta registrar_lead (app/ferramentas.py).
+-- Tudo opcional: cada turno grava só o que o lead contou. As listas fechadas
+-- são as mesmas de ferramentas.py. Sem coluna para CPF, RG ou documento.
+-- ADD COLUMN IF NOT EXISTS: o banco do Neon já tem a tabela sem elas.
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS estagio TEXT
+    CHECK (estagio IN ('primeiro_contato', 'ja_visitou', 'ja_fez_analise'));
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS composicao_renda TEXT
+    CHECK (composicao_renda IN ('individual', 'composta'));
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS vinculo TEXT
+    CHECK (vinculo IN ('clt', 'autonomo', 'informal', 'aposentado', 'servidor_publico'));
+-- Renda bruta mensal em reais.
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS renda_bruta NUMERIC(10, 2)
+    CHECK (renda_bruta > 0 AND renda_bruta <= 100000);
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS regiao_atual TEXT;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS regiao_interesse TEXT;
+-- Decididos pelo código, nunca pela IA: toda passagem vira escalado, e nome
+-- sujo (name_restriction) vira nutricao com motivo restricao_nome.
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ativo'
+    CHECK (status IN ('ativo', 'escalado', 'nutricao'));
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS motivo_nutricao TEXT;
+
 -- Toda mensagem da conversa: do lead, da corretora (pelo app) e do agente.
 CREATE TABLE IF NOT EXISTS mensagens (
     -- Chave própria para ordenar e referenciar; o wamid é só a chave de

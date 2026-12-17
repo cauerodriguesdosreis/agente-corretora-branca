@@ -9,6 +9,7 @@ import os
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
+import psycopg
 import pytest
 
 from app.controle import Comando
@@ -20,6 +21,7 @@ from app.repositorio import (
     Situacao,
     agente_enviou_desde,
     aplicar_comando,
+    atualizar_lead,
     conectar,
     estado_da_conversa,
     nome_do_lead,
@@ -445,3 +447,86 @@ def test_comando_sem_a_linha_cria_desligada_e_aplica(conexao, capsys):
     assert AVISO_SEM_CONTROLE in capsys.readouterr().out
 
     assert aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w2").ligado is True
+
+
+# --- ficha do lead (registrar_lead) --------------------------------------------------
+
+
+def ficha(conexao, telefone):
+    return conexao.execute(
+        "SELECT estagio, composicao_renda, vinculo, renda_bruta, regiao_atual, regiao_interesse, "
+        "status, motivo_nutricao FROM leads WHERE telefone = %s",
+        (telefone,),
+    ).fetchone()
+
+
+def test_lead_novo_comeca_ativo_e_sem_ficha(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, msg)
+
+    assert ficha(conexao, msg.telefone) == (None, None, None, None, None, None, "ativo", None)
+
+
+def test_upsert_parcial_so_mexe_nos_campos_enviados(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, msg)
+
+    assert atualizar_lead(conexao, msg.telefone, {"vinculo": "clt", "renda_bruta": 3500.0}) == ["vinculo", "renda_bruta"]
+    atualizar_lead(conexao, msg.telefone, {"regiao_atual": "Grajaú", "renda_bruta": 3800.0})
+
+    estagio, composicao, vinculo, renda, atual, interesse, status, motivo = ficha(conexao, msg.telefone)
+    assert (estagio, composicao, vinculo, atual, interesse) == (None, None, "clt", "Grajaú", None)
+    assert float(renda) == 3800.0
+    assert (status, motivo) == ("ativo", None)
+    # O resto do lead fica como estava.
+    assert nome_do_lead(conexao, msg.telefone) == msg.nome
+
+
+def test_status_e_motivo_de_nutricao_vao_juntos(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, msg)
+    atualizar_lead(conexao, msg.telefone, {"vinculo": "clt"})
+
+    atualizar_lead(conexao, msg.telefone, status="nutricao", motivo_nutricao="restricao_nome")
+    assert ficha(conexao, msg.telefone)[2:] == ("clt", None, None, None, "nutricao", "restricao_nome")
+
+    # Sair da nutrição limpa o motivo antigo.
+    atualizar_lead(conexao, msg.telefone, status="escalado")
+    assert ficha(conexao, msg.telefone)[6:] == ("escalado", None)
+
+
+def test_sem_campo_nem_status_nao_mexe_no_banco(conexao):
+    assert atualizar_lead(conexao, "+5511000000000", {}) == []
+    assert atualizar_lead(conexao, "+5511000000000", {"vinculo": None}) == []
+    assert contar(conexao, "leads") == 0
+
+
+@pytest.mark.parametrize(
+    "campos",
+    [
+        {"vinculo": "bolsista"},
+        {"estagio": "quase"},
+        {"composicao_renda": "tres"},
+        {"renda_bruta": -1},
+        {"renda_bruta": 1_000_000},
+    ],
+)
+def test_valor_fora_da_lista_e_recusado_pelo_banco(conexao, exemplo, campos):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, msg)
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        with conexao.transaction():
+            atualizar_lead(conexao, msg.telefone, campos)
+    assert ficha(conexao, msg.telefone)[:6] == (None,) * 6
+
+
+@pytest.mark.parametrize("campos", [{"cpf": "12345678900"}, {"telefone": "+5511999990000"}, {"status": "escalado"}])
+def test_campo_fora_da_ficha_nunca_vira_coluna(conexao, campos):
+    with pytest.raises(ValueError, match="fora da ficha"):
+        atualizar_lead(conexao, "+5511000000000", campos)
+
+
+def test_status_fora_da_lista_e_recusado(conexao):
+    with pytest.raises(ValueError, match="status deve ser"):
+        atualizar_lead(conexao, "+5511000000000", status="vip")

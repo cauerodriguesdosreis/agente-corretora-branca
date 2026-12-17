@@ -88,6 +88,8 @@ def cliente(monkeypatch, agendados):
     # Começa sempre do padrão, mesmo se o terminal de quem roda tiver as variáveis.
     monkeypatch.delenv("AGENTE_MODO", raising=False)
     monkeypatch.delenv("NUMEROS_LIBERADOS", raising=False)
+    for variavel in ("ALERTA_NUMERO", "ALERTA_REMETENTE", "WHATSAPP_NUMERO_EMPRESA"):
+        monkeypatch.delenv(variavel, raising=False)
     return TestClient(app)
 
 
@@ -383,4 +385,208 @@ def test_reacao_do_lead_e_gravada_sem_agendar_resposta(cliente, banco, agendados
 
     assert postar(cliente, ev).status_code == 200
     assert [m.tipo for m in banco.salvas] == ["reaction"]
+    assert agendados == []
+
+
+# --- kill switch (ADR 0007) ------------------------------------------------------
+
+from datetime import datetime, timezone
+
+from app import ycloud
+from app.controle import Comando
+from app.repositorio import Controle
+
+ALERTA = "+5511933334444"
+EMPRESA = "+5511900001111"
+DESLIGOU_EM = datetime(2026, 12, 16, 17, 5, tzinfo=timezone.utc)
+
+
+class ControleFalso:
+    """Faz o papel de repositorio.comandar, como o SQL (testado em test_repositorio.py)."""
+
+    def __init__(self):
+        self.ligado = True
+        self.desde = DESLIGOU_EM
+        self.ultimo = None
+        self.chamadas = []
+        self.pendentes = 0
+
+    def comandar(self, comando, telefone, wamid):
+        self.chamadas.append((comando, telefone, wamid))
+        if wamid == self.ultimo:
+            return None
+        self.ultimo = wamid
+        novo = {Comando.PARAR: False, Comando.LIGAR: True}.get(comando, self.ligado)
+        pendentes = self.pendentes if novo and not self.ligado else 0
+        self.ligado = novo
+        return Controle(self.ligado, self.desde, pendentes)
+
+
+class EnvioFalso:
+    def __init__(self, falhar=False):
+        self.enviados = []
+        self.falhar = falhar
+
+    async def __call__(self, para, texto, remetente=None):
+        if self.falhar:
+            raise RuntimeError(f"falhou para {para}")
+        self.enviados.append((para, texto, remetente))
+        return "wamid.confirmacao"
+
+
+@pytest.fixture
+def controle_falso(monkeypatch):
+    falso = ControleFalso()
+    monkeypatch.setattr(repositorio, "comandar", falso.comandar)
+    return falso
+
+
+@pytest.fixture
+def confirmacoes(monkeypatch):
+    falso = EnvioFalso()
+    monkeypatch.setattr(ycloud, "enviar_texto", falso)
+    return falso
+
+
+@pytest.fixture
+def com_alerta(cliente, monkeypatch):
+    monkeypatch.setenv("ALERTA_NUMERO", ALERTA)
+    monkeypatch.setenv("NUMEROS_LIBERADOS", LEAD)
+    return cliente
+
+
+@pytest.mark.parametrize("modo", ["teste", "observacao", "producao"])
+def test_parar_do_alerta_desliga_e_confirma_sem_gravar(
+    com_alerta, banco, agendados, controle_falso, confirmacoes, evento, monkeypatch, modo
+):
+    monkeypatch.setenv("AGENTE_MODO", modo)
+    ev = evento("inbound_texto", ALERTA, texto="parar agente!")
+    ev["whatsappInboundMessage"]["to"] = EMPRESA
+
+    assert postar(com_alerta, ev).status_code == 200
+
+    assert controle_falso.chamadas == [(Comando.PARAR, ALERTA, ev["whatsappInboundMessage"]["wamid"])]
+    assert controle_falso.ligado is False
+    assert banco.chamadas == []  # nem lead, nem conversa, nem mensagem
+    assert agendados == []  # nem IA
+    assert confirmacoes.enviados == [
+        (ALERTA, "Agente desligado ✅ Ele não responde mais ninguém até você mandar LIGAR AGENTE.", EMPRESA)
+    ]
+
+
+def test_confirmacao_sai_do_numero_que_recebeu_o_comando(com_alerta, banco, controle_falso, confirmacoes, evento):
+    chip = "+5511900002222"
+    ev = evento("inbound_texto", ALERTA, texto="STATUS AGENTE")
+    ev["whatsappInboundMessage"]["to"] = chip
+
+    postar(com_alerta, ev)
+
+    assert confirmacoes.enviados == [(ALERTA, "O agente está ligado.", chip)]
+
+
+def test_numero_liberado_tambem_comanda(com_alerta, banco, controle_falso, confirmacoes, evento):
+    postar(com_alerta, evento("inbound_texto", LEAD, texto="PARAR AGENTE"))
+
+    assert controle_falso.ligado is False
+    assert banco.chamadas == []
+
+
+def test_ligar_conta_as_conversas_pendentes(com_alerta, banco, controle_falso, confirmacoes, evento):
+    controle_falso.ligado = False
+    controle_falso.pendentes = 2
+
+    postar(com_alerta, evento("inbound_texto", ALERTA, texto="Ligar agente"))
+
+    (_, texto, _), = confirmacoes.enviados
+    assert texto == "Agente ligado ✅\n2 conversas receberam mensagem enquanto ele estava desligado; essas você responde"
+
+
+def test_status_desligado_traz_desde_quando(com_alerta, banco, controle_falso, confirmacoes, evento):
+    controle_falso.ligado = False
+
+    postar(com_alerta, evento("inbound_texto", ALERTA, texto="status agente"))
+
+    assert confirmacoes.enviados[0][1] == "O agente está desligado desde 16/12 às 14:05."
+
+
+def test_reenvio_do_comando_nao_muda_nada_nem_confirma_de_novo(
+    com_alerta, banco, controle_falso, confirmacoes, evento, capsys
+):
+    ev = evento("inbound_texto", ALERTA, texto="PARAR AGENTE")
+
+    postar(com_alerta, ev)
+    postar(com_alerta, ev)
+
+    assert len(confirmacoes.enviados) == 1
+    assert "Comando repetido, ignorado: parar +55119****4444" in capsys.readouterr().out
+
+
+def test_comando_de_numero_nao_autorizado_vira_mensagem_comum(
+    com_alerta, banco, agendados, controle_falso, confirmacoes, evento, monkeypatch
+):
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    banco.conversas.add(OUTRO)
+
+    postar(com_alerta, evento("inbound_texto", OUTRO, texto="PARAR AGENTE"))
+
+    assert controle_falso.chamadas == []
+    assert confirmacoes.enviados == []
+    assert [(m.telefone, m.texto) for m in banco.salvas] == [(OUTRO, "PARAR AGENTE")]
+    assert [m.telefone for m in agendados] == [OUTRO]
+
+
+def test_frase_com_o_comando_no_meio_nao_e_comando(com_alerta, banco, agendados, controle_falso, confirmacoes, evento):
+    postar(com_alerta, evento("inbound_texto", LEAD, texto="não quero parar agente"))
+
+    assert controle_falso.chamadas == []
+    assert [m.texto for m in banco.salvas] == ["não quero parar agente"]
+    assert [m.telefone for m in agendados] == [LEAD]
+
+
+def test_eco_com_o_comando_nao_muda_nada(com_alerta, banco, agendados, controle_falso, confirmacoes, evento, monkeypatch):
+    # A corretora escreveu "PARAR AGENTE" para um lead pelo app: é conversa.
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    banco.conversas.add(LEAD)
+
+    postar(com_alerta, evento("eco_texto", LEAD, texto="PARAR AGENTE"))
+
+    assert controle_falso.chamadas == []
+    assert confirmacoes.enviados == []
+    assert [m.autor for m in banco.salvas] == ["corretora"]
+    assert agendados == []
+
+
+def test_log_do_comando_sem_texto_nem_numero_completo(com_alerta, banco, controle_falso, evento, monkeypatch, capsys):
+    monkeypatch.setattr(ycloud, "enviar_texto", EnvioFalso(falhar=True))
+
+    postar(com_alerta, evento("inbound_texto", ALERTA, texto="PARAR AGENTE"))
+
+    log = capsys.readouterr().out
+    assert "Comando aplicado: parar +55119****4444" in log
+    assert "Falha na confirmação do comando: parar RuntimeError +55119****4444" in log
+    assert ALERTA not in log
+    assert "AGENTE" not in log
+    assert "desligado" not in log
+
+
+@pytest.mark.parametrize("modo", ["teste", "observacao", "producao"])
+def test_mensagem_comum_do_alerta_e_ignorada(com_alerta, banco, agendados, controle_falso, evento, monkeypatch, capsys, modo):
+    monkeypatch.setenv("AGENTE_MODO", modo)
+
+    postar(com_alerta, evento("inbound_anuncio", ALERTA))
+
+    assert banco.chamadas == []
+    assert controle_falso.chamadas == []
+    assert capsys.readouterr().out.strip() == "Evento não elegível: whatsapp.inbound_message.received +55119****4444"
+
+
+@pytest.mark.parametrize("variavel", ["WHATSAPP_NUMERO_EMPRESA", "ALERTA_REMETENTE"])
+def test_mensagem_de_numero_da_empresa_e_ignorada(cliente, banco, agendados, evento, monkeypatch, variavel):
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    monkeypatch.setenv(variavel, EMPRESA)
+    monkeypatch.setenv("NUMEROS_LIBERADOS", EMPRESA)
+
+    postar(cliente, evento("inbound_anuncio", EMPRESA))
+
+    assert banco.chamadas == []
     assert agendados == []

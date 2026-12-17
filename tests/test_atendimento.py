@@ -502,3 +502,90 @@ async def test_limite_do_provedor_vai_para_o_log_e_nao_responde(banco, envio, ca
     assert f"motivo={motivo} status={status} mensagens_enviadas=2 historico=0 novas=1 {NUMERO_MASCARADO}" in log
     assert "apartamento" not in log
     assert LEAD not in log
+
+
+# --- kill switch (ADR 0007) --------------------------------------------------------
+
+
+async def test_desligado_nao_chama_a_ia_nem_envia(banco, ia, envio, atender, capsys):
+    banco.ligado = False
+
+    await atender(banco.gravar_do_lead("Oi, vi o anúncio"))
+
+    assert ia.chamadas == []
+    assert envio.enviados == []
+    # A mensagem do lead continua gravada (ADR 0004) e a conversa com o agente.
+    assert [l.texto for l in banco.linhas] == ["Oi, vi o anúncio"]
+    assert banco.estados[LEAD] == "agente"
+    log = capsys.readouterr().out
+    assert f"Atendimento: agente desligado, nada enviado {NUMERO_MASCARADO}" in log
+    assert LEAD not in log
+    assert "anúncio" not in log
+
+
+async def test_desligar_entre_a_ia_e_o_envio_impede_o_envio(banco, envio):
+    ia = IAFalsa(ao_responder=lambda: setattr(banco, "ligado", False))
+
+    await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    assert len(ia.chamadas) == 1
+    assert envio.enviados == []
+    assert banco.do_agente() == []
+
+
+async def test_desligar_entre_baloes_para_no_balao_seguinte(banco, ia, envio):
+    async def enviar_e_desligar(para, texto):
+        banco.ligado = False
+        return await envio(para, texto)
+
+    await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=enviar_e_desligar, agora=lambda: DE_DIA)
+
+    assert envio.enviados == [(LEAD, APRESENTACAO)]
+    assert banco.do_agente() == [("wamid.agente1", APRESENTACAO)]
+
+
+async def test_desligado_fora_do_horario_nao_manda_boas_vindas(banco, envio, atender):
+    banco.relogio = DE_NOITE
+    banco.ligado = False
+
+    await atender(banco.gravar_do_lead("Boa noite"), agora=DE_NOITE)
+
+    assert envio.enviados == []
+
+
+async def test_desligado_durante_a_ia_nem_passa_para_a_corretora(banco, envio):
+    alerta = AlertaFalso()
+
+    class IAQueDesligaEPassa(IAQuePassaAVisita):
+        def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
+            banco.ligado = False
+            return super().chamar(mensagens, ferramentas, escolha_ferramenta)
+
+    banco.gravar_do_lead("Oi")
+    banco.registrar_envio(LEAD, "wamid.antes", "Campo Limpo ou Interlagos?")
+    await processar(
+        banco.gravar_do_lead("Interlagos"), espera=0, llm=IAQueDesligaEPassa(), enviar=envio, agora=lambda: DE_DIA, alertar=alerta
+    )
+
+    # Fica com o agente e a última mensagem é do lead: entra na conta do LIGAR.
+    assert banco.estados[LEAD] == "agente"
+    assert banco.passagens == []
+    assert envio.enviados == []
+    assert alerta.alertas == []
+
+
+async def test_desligado_no_meio_da_ponte_ainda_alerta(banco, ia, envio):
+    alerta = AlertaFalso()
+
+    async def enviar_e_desligar(para, texto):
+        banco.ligado = False
+        return await envio(para, texto)
+
+    await processar(
+        banco.gravar_do_lead("Sou aposentado"), espera=0, llm=ia, enviar=enviar_e_desligar, agora=lambda: DE_DIA, alertar=alerta
+    )
+
+    # Só a apresentação saiu; a ponte não. A conversa já é da corretora, e o alerta avisa.
+    assert envio.enviados == [(LEAD, APRESENTACAO)]
+    assert banco.estados[LEAD] == "corretora"
+    assert alerta.alertas == [(LEAD, "special_case", None)]

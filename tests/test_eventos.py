@@ -86,3 +86,9 @@ def test_mensagem_sem_telefone_e_ignorada(exemplo):
 )
 def test_evento_malformado_e_ignorado(evento):
     assert ler_evento(evento) is None
+
+
+def test_numero_da_empresa_e_o_outro_lado_da_mensagem(exemplo):
+    # Mensagem do lead: a empresa é o "to". Eco: a empresa é o "from".
+    assert ler_evento(exemplo("inbound_texto")).numero_empresa == "BUSINESS-PHONE-NUMBER"
+    assert ler_evento(exemplo("eco_texto")).numero_empresa == "+16315551111"

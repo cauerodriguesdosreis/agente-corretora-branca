@@ -11,12 +11,15 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from app.controle import Comando
 from app.eventos import ler_evento
 from app.repositorio import (
+    AVISO_SEM_CONTROLE,
     Registro,
     Resultado,
     Situacao,
     agente_enviou_desde,
+    aplicar_comando,
     conectar,
     estado_da_conversa,
     passar_para_corretora,
@@ -149,6 +152,8 @@ def postar(monkeypatch):
     monkeypatch.setenv("DATABASE_URL", URL)
     monkeypatch.delenv("AGENTE_MODO", raising=False)
     monkeypatch.delenv("NUMEROS_LIBERADOS", raising=False)
+    for variavel in ("ALERTA_NUMERO", "ALERTA_REMETENTE", "WHATSAPP_NUMERO_EMPRESA"):
+        monkeypatch.delenv(variavel, raising=False)
 
     # Sem atendimento em background: aqui só importa o que a rota grava.
     from app import atendimento
@@ -301,3 +306,114 @@ def test_reacao_nao_conta_como_ultima_do_lead_nem_entra_no_historico(conexao, ex
 
     assert situacao(conexao, TELEFONE).ultima_do_lead == "w1"
     assert [r.wamid for r in ultimas_mensagens(conexao, TELEFONE, 10)] == ["w1"]
+
+
+
+# --- kill switch (ADR 0007) ------------------------------------------------------
+
+ALERTA = "+5511933334444"
+
+
+def controle(conexao):
+    return conexao.execute(
+        "SELECT agente_ligado, atualizado_por, ultimo_comando_wamid FROM controle_agente"
+    ).fetchall()
+
+
+def test_schema_cria_o_controle_ligado(conexao):
+    assert controle(conexao) == [(True, None, None)]
+    assert situacao(conexao, TELEFONE).agente_ligado is True
+
+
+def test_schema_de_novo_nao_religa_o_agente(conexao):
+    aplicar_comando(conexao, Comando.PARAR, ALERTA, "w.parar")
+
+    aplicar_schema(conexao)
+
+    assert controle(conexao) == [(False, ALERTA, "w.parar")]
+
+
+def test_controle_so_tem_uma_linha(conexao):
+    import psycopg
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conexao.execute("INSERT INTO controle_agente (id, agente_ligado) VALUES (2, true)")
+
+
+def test_parar_e_ligar(conexao):
+    parado = aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1")
+    assert parado.ligado is False
+    assert situacao(conexao, TELEFONE).agente_ligado is False
+
+    ligado = aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w2")
+    assert ligado.ligado is True
+    assert ligado.desde >= parado.desde
+    assert situacao(conexao, TELEFONE).agente_ligado is True
+
+
+def test_mesmo_wamid_nao_aplica_de_novo(conexao):
+    assert aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1") is not None
+    conexao.execute("UPDATE controle_agente SET agente_ligado = true")  # mudou por outro caminho
+
+    assert aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1") is None
+    assert controle(conexao)[0][0] is True
+
+
+def test_parar_de_novo_mantem_o_desde(conexao):
+    primeiro = aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1")
+    segundo = aplicar_comando(conexao, Comando.PARAR, "+5511999998888", "w2")
+
+    assert segundo.desde == primeiro.desde
+    assert controle(conexao) == [(False, ALERTA, "w2")]
+
+
+def test_status_nao_muda_o_estado(conexao):
+    antes = aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1")
+    status = aplicar_comando(conexao, Comando.STATUS, ALERTA, "w2")
+
+    assert (status.ligado, status.desde, status.pendentes) == (False, antes.desde, 0)
+
+
+def test_ligar_conta_so_as_conversas_que_ficaram_sem_resposta(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+
+    def lead(telefone, wamid, quando=None):
+        salvar_mensagem(conexao, replace(msg, telefone=telefone, wamid=wamid, recebida_em=quando))
+
+    lead("+5511900000001", "antes")  # escreveu antes de desligar
+    desligado = aplicar_comando(conexao, Comando.PARAR, ALERTA, "w.parar")
+    depois = desligado.desde + timedelta(minutes=1)
+    lead("+5511900000002", "a", depois)  # pendente
+    lead("+5511900000003", "b", depois)  # pendente, mesmo com reação depois
+    salvar_mensagem(conexao, replace(msg, telefone="+5511900000003", wamid="b.reacao", tipo="reaction", texto=None))
+    lead("+5511900000004", "c", depois)  # a corretora respondeu (eco)
+    salvar_mensagem(conexao, replace(ler_evento(exemplo("eco_texto")), telefone="+5511900000004", wamid="c.eco"))
+    lead("+5511900000005", "d", depois)  # passada para a corretora
+    passar_para_corretora(conexao, "+5511900000005", "special_case")
+
+    ligado = aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w.ligar")
+
+    assert ligado.pendentes == 2
+
+
+def test_ligar_ja_ligado_nao_conta_pendentes(conexao, exemplo):
+    salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
+
+    assert aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w1").pendentes == 0
+
+
+def test_sem_a_linha_o_agente_conta_como_desligado(conexao, capsys):
+    conexao.execute("DELETE FROM controle_agente")
+
+    assert situacao(conexao, TELEFONE).agente_ligado is False
+    assert AVISO_SEM_CONTROLE in capsys.readouterr().out
+
+
+def test_comando_sem_a_linha_cria_desligada_e_aplica(conexao, capsys):
+    conexao.execute("DELETE FROM controle_agente")
+
+    status = aplicar_comando(conexao, Comando.STATUS, ALERTA, "w1")
+    assert status.ligado is False
+    assert AVISO_SEM_CONTROLE in capsys.readouterr().out
+
+    assert aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w2").ligado is True

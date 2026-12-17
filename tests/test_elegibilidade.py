@@ -8,6 +8,7 @@ from app.elegibilidade import (
     decidir,
     ler_configuracao,
     mascarar,
+    pode_comandar,
     pode_responder,
     veio_de_anuncio,
 )
@@ -217,3 +218,67 @@ def test_pode_responder_nos_tres_modos(config, telefone, esperado):
 
 def test_pode_responder_aceita_numero_sem_nono_digito():
     assert pode_responder("+551199998888", OBSERVACAO) is True
+
+
+# --- kill switch e números da empresa (ADR 0007) ---------------------------------
+
+ALERTA = "+5511933334444"  # 9 seguido de 3: a _chave não mexe nele
+EMPRESA = "+5511900001111"
+CHIP = "+5511900002222"
+COM_ALERTA = {
+    modo: Configuracao(
+        modo=modo,
+        numeros_liberados=frozenset({LEAD}),
+        alerta_numero=ALERTA,
+        numeros_empresa=frozenset({EMPRESA, CHIP}),
+    )
+    for modo in ("teste", "observacao", "producao")
+}
+
+
+def test_ler_configuracao_traz_alerta_e_numeros_da_empresa():
+    config = ler_configuracao(
+        {"ALERTA_NUMERO": ALERTA, "WHATSAPP_NUMERO_EMPRESA": EMPRESA, "ALERTA_REMETENTE": CHIP}
+    )
+    assert config.alerta_numero == ALERTA
+    assert config.numeros_empresa == frozenset({EMPRESA, CHIP})
+
+
+def test_ler_configuracao_sem_alerta():
+    config = ler_configuracao({"ALERTA_NUMERO": " ", "WHATSAPP_NUMERO_EMPRESA": EMPRESA})
+    assert config.alerta_numero is None
+    assert config.numeros_empresa == frozenset({EMPRESA})
+
+
+@pytest.mark.parametrize("variavel", ["ALERTA_NUMERO", "ALERTA_REMETENTE", "WHATSAPP_NUMERO_EMPRESA"])
+def test_numero_da_empresa_fora_do_e164_derruba_a_subida(variavel):
+    with pytest.raises(RuntimeError, match=variavel):
+        ler_configuracao({variavel: "11977776666"})
+
+
+@pytest.mark.parametrize("modo", ["teste", "observacao", "producao"])
+@pytest.mark.parametrize("anuncio", [None, ANUNCIO])
+def test_mensagem_do_alerta_que_nao_e_comando_e_ignorada(modo, anuncio):
+    assert decidir(mensagem(ALERTA, origem_anuncio=anuncio), COM_ALERTA[modo]) is Decisao.IGNORAR
+
+
+def test_alerta_que_tambem_e_liberado_segue_a_regra_dos_liberados():
+    config = Configuracao(modo="teste", numeros_liberados=frozenset({ALERTA}), alerta_numero=ALERTA)
+    assert decidir(mensagem(ALERTA), config) is Decisao.PROCESSAR
+
+
+@pytest.mark.parametrize("modo", ["teste", "observacao", "producao"])
+@pytest.mark.parametrize("numero", [EMPRESA, CHIP])
+@pytest.mark.parametrize("autor", ["lead", "corretora"])
+def test_numero_da_empresa_e_sempre_ignorado(modo, numero, autor):
+    config = Configuracao(
+        modo=modo, numeros_liberados=frozenset({numero}), numeros_empresa=frozenset({EMPRESA, CHIP})
+    )
+    assert decidir(mensagem(numero, autor=autor, origem_anuncio=ANUNCIO), config) is Decisao.IGNORAR
+
+
+def test_pode_comandar():
+    config = COM_ALERTA["teste"]
+    assert pode_comandar(ALERTA, config) is True
+    assert pode_comandar(LEAD, config) is True
+    assert pode_comandar(OUTRO, config) is False

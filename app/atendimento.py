@@ -10,12 +10,14 @@ llm, enviar e alertar, e o relógio pelo parâmetro agora.
 """
 
 import asyncio
+from dataclasses import replace
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 
 from app import alerta, repositorio, ycloud
-from app.agent import TIPOS_ANEXO, Turno, descrever, respond
+from app.agent import APRESENTACAO, TIPOS_ANEXO, Turno, descrever, respond
 from app.elegibilidade import mascarar
+from app.controle import Pendente
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, SERVICE_END, within_service_hours
 from app.llm import ClienteLLM, LimiteDoProvedor, ler_limite_historico
@@ -31,6 +33,13 @@ BOAS_VINDAS = (
     "Nosso atendimento é das 6h às 21h. Amanhã cedinho a gente continua, tá bom?"
 )
 
+# Retomada depois do LIGAR AGENTE: o lead esperou, então a resposta começa
+# pedindo desculpa. Texto fixo, como a ponte.
+DESCULPA = "Desculpa a demora pra te responder! 😊"
+# Uma conversa de cada vez, com folga entre elas: dez retomadas juntas
+# estourariam o limite de requisições por minuto do provedor da IA.
+ESPACO_RETOMADA_SEGUNDOS = 10
+
 Enviar = Callable[[str, str], Awaitable[str]]
 Alertar = Callable[[str, str, dict | None], Awaitable[None]]
 
@@ -43,6 +52,7 @@ async def processar(
     enviar: Enviar | None = None,
     agora: Callable[[], datetime] | None = None,
     alertar: Alertar | None = None,
+    retomada: bool = False,
 ) -> None:
     telefone = mensagem.telefone
     numero = mascarar(telefone)
@@ -100,6 +110,8 @@ async def processar(
                 return
             regra = f" regra={turno.rule}" if turno.rule else ""
             print(f"Passagem para a corretora: {turno.handoff.value}{regra} {numero}")
+            if retomada:
+                turno = replace(turno, baloes=com_desculpa(turno.baloes))
             await _passar(telefone, turno, enviar, alertar, numero)
             return
 
@@ -113,12 +125,44 @@ async def processar(
         if not await _ainda_e_a_vez(mensagem, numero):
             return
 
-        if await _enviar_baloes(telefone, turno.baloes, enviar, numero):
-            print(f"Agente respondeu: {len(turno.baloes)} balão(ões) {numero}")
+        baloes = com_desculpa(turno.baloes) if retomada else turno.baloes
+        if await _enviar_baloes(telefone, baloes, enviar, numero):
+            print(f"Agente respondeu: {len(baloes)} balão(ões){' (retomada)' if retomada else ''} {numero}")
     except Exception as erro:
         # Background não tem a quem devolver o erro: fica no log, sem a
         # mensagem da exceção, que pode trazer texto da conversa.
         print(f"Falha no atendimento: {_resumo_do_erro(erro)} {numero}")
+
+
+async def retomar(pendentes: Sequence[Pendente], *, espaco: float | None = None, **parametros) -> None:
+    """Depois do LIGAR AGENTE, responde quem ficou sem resposta, um de cada vez.
+
+    Cada conversa passa pelo mesmo caminho de uma mensagem nova (processar),
+    com a última mensagem do lead: se ele escreveu de novo, se a corretora
+    respondeu pelo app ou se o agente foi desligado no meio, aquela conversa
+    para sozinha. Fora do horário, vale a boas-vindas, como sempre.
+    """
+    for posicao, pendente in enumerate(pendentes):
+        if posicao:
+            await asyncio.sleep(ESPACO_RETOMADA_SEGUNDOS if espaco is None else espaco)
+        mensagem = Mensagem(
+            wamid=pendente.ultima_wamid,
+            telefone=pendente.telefone,
+            autor="lead",
+            tipo="text",
+            texto=None,
+            nome=None,
+            origem_anuncio=None,
+            recebida_em=pendente.ultima_em,
+        )
+        await processar(mensagem, retomada=True, **parametros)
+
+
+def com_desculpa(baloes: Sequence[str]) -> list[str]:
+    """Põe a desculpa pela demora no começo; no primeiro contato, depois da apresentação."""
+    baloes = list(baloes)
+    posicao = 1 if baloes[:1] == [APRESENTACAO] else 0
+    return [*baloes[:posicao], DESCULPA, *baloes[posicao:]]
 
 
 def separar_novas(

@@ -4,13 +4,15 @@ import hmac
 import json
 import os
 import time
+from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
 from app import atendimento, controle, repositorio, ycloud
 from app.controle import Comando
-from app.elegibilidade import Decisao, decidir, ler_configuracao, mascarar, pode_responder
+from app.elegibilidade import Configuracao, Decisao, decidir, ler_configuracao, mascarar, pode_responder
 from app.eventos import TIPO_REACAO, Mensagem, ler_evento
+from app.guardrails import SAO_PAULO
 from app.repositorio import Resultado
 
 router = APIRouter()
@@ -71,7 +73,7 @@ async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTa
     # qualquer modo e não grava lead, conversa nem mensagem.
     comando = controle.comando_autorizado(mensagem, config)
     if comando is not None:
-        return await _comando(comando, mensagem, background_tasks)
+        return await _comando(comando, mensagem, config, background_tasks)
 
     # Trava do número principal (ADR 0006), antes de qualquer gravação.
     decisao = decidir(mensagem, config)
@@ -107,7 +109,9 @@ async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTa
     return Response(status_code=200)
 
 
-async def _comando(comando: Comando, mensagem: Mensagem, background_tasks: BackgroundTasks) -> Response:
+async def _comando(
+    comando: Comando, mensagem: Mensagem, config: Configuracao, background_tasks: BackgroundTasks
+) -> Response:
     numero = mascarar(mensagem.telefone)
     # Erro no banco vira 500, como na gravação: a YCloud reenvia, e o wamid
     # guardado no controle impede que o reenvio aplique duas vezes.
@@ -116,9 +120,19 @@ async def _comando(comando: Comando, mensagem: Mensagem, background_tasks: Backg
         print(f"Comando repetido, ignorado: {comando.value} {numero}")
         return Response(status_code=200)
     print(f"Comando aplicado: {comando.value} {numero}")
-    texto = controle.confirmacao(comando, estado.ligado, estado.desde, estado.pendentes)
-    # Depois do 200, como o atendimento: o envio leva segundos.
+    # Só as conversas que o agente responderia: em teste e observacao, quem
+    # não está liberado é da corretora desde sempre, e não "ficou sem resposta".
+    pendentes = [p for p in estado.pendentes if pode_responder(p.telefone, config)]
+    agora = datetime.now(SAO_PAULO)
+    texto = controle.confirmacao(comando, estado.ligado, estado.desde, pendentes, agora)
+    # Depois do 200, como o atendimento: o envio leva segundos. A confirmação
+    # vem antes da retomada, para ela saber que o agente vai responder.
     background_tasks.add_task(_confirmar, mensagem, texto, comando)
+    if comando is Comando.LIGAR:
+        retomar = [p for p in pendentes if controle.dentro_da_janela(p, agora)]
+        if retomar:
+            print(f"Retomada agendada: {len(retomar)} conversa(s)")
+            background_tasks.add_task(atendimento.retomar, retomar)
     return Response(status_code=200)
 
 

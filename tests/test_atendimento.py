@@ -8,7 +8,16 @@ import pytest
 
 from app import atendimento, repositorio
 from app.agent import APRESENTACAO
-from app.atendimento import BOAS_VINDAS, inicio_fora_do_horario, processar, separar_novas
+from app.atendimento import (
+    BOAS_VINDAS,
+    DESCULPA,
+    com_desculpa,
+    inicio_fora_do_horario,
+    processar,
+    retomar,
+    separar_novas,
+)
+from app.controle import Pendente
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, HandoffReason
 from app.prompts import ponte
@@ -589,3 +598,74 @@ async def test_desligado_no_meio_da_ponte_ainda_alerta(banco, ia, envio):
     assert envio.enviados == [(LEAD, APRESENTACAO)]
     assert banco.estados[LEAD] == "corretora"
     assert alerta.alertas == [(LEAD, "special_case", None)]
+
+
+# --- retomada depois do LIGAR AGENTE (ADR 0007) ------------------------------------
+
+OUTRO = "+5521988887777"
+
+
+def _pendente_de(mensagem: Mensagem) -> Pendente:
+    return Pendente(mensagem.telefone, None, DE_DIA, DE_DIA, mensagem.wamid, 1)
+
+
+def test_desculpa_vem_antes_da_resposta_e_depois_da_apresentacao():
+    assert com_desculpa(["Oi"]) == [DESCULPA, "Oi"]
+    assert com_desculpa([APRESENTACAO, "Oi"]) == [APRESENTACAO, DESCULPA, "Oi"]
+
+
+async def test_retomada_responde_cada_conversa_com_desculpa(banco):
+    banco.linhas.append(Linha(LEAD, "wamid.agente.antes", "agente", "text", "Oi!", DE_DIA))
+    banco.linhas.append(Linha(OUTRO, "wamid.agente.antes2", "agente", "text", "Oi!", DE_DIA))
+    primeira = banco.gravar_do_lead("quero visitar")
+    segunda = banco.gravar_do_lead("tem em Interlagos?", telefone=OUTRO)
+    envio = EnvioFalso()
+
+    await retomar(
+        [_pendente_de(primeira), _pendente_de(segunda)],
+        espaco=0, espera=0, llm=IAFalsa("Maravilha!"), enviar=envio, agora=lambda: DE_DIA,
+    )
+
+    assert envio.enviados == [(LEAD, DESCULPA), (LEAD, "Maravilha!"), (OUTRO, DESCULPA), (OUTRO, "Maravilha!")]
+
+
+async def test_retomada_para_se_o_lead_escreveu_de_novo_ou_a_corretora_assumiu(banco):
+    antiga = banco.gravar_do_lead("oi")
+    banco.gravar_do_lead("alguém aí?")  # a mais nova responde pelo próprio processamento
+    assumida = banco.gravar_do_lead("oi", telefone=OUTRO)
+    banco.estados[OUTRO] = "corretora"
+    envio = EnvioFalso()
+
+    await retomar([_pendente_de(antiga), _pendente_de(assumida)], espaco=0, espera=0, llm=IAFalsa(), enviar=envio)
+
+    assert envio.enviados == []
+
+
+async def test_retomada_com_agente_desligado_de_novo_nao_envia(banco):
+    mensagem = banco.gravar_do_lead("oi")
+    banco.ligado = False
+    envio = EnvioFalso()
+
+    await retomar([_pendente_de(mensagem)], espaco=0, espera=0, llm=IAFalsa(), enviar=envio)
+
+    assert envio.enviados == []
+
+
+async def test_retomada_fora_do_horario_manda_so_a_boas_vindas(banco):
+    mensagem = banco.gravar_do_lead("oi")
+    envio = EnvioFalso()
+
+    await retomar([_pendente_de(mensagem)], espaco=0, espera=0, llm=IAFalsa(), enviar=envio, agora=lambda: DE_NOITE)
+
+    assert envio.enviados == [(LEAD, BOAS_VINDAS)]
+
+
+async def test_retomada_que_vira_passagem_pede_desculpa_antes_da_ponte(banco):
+    banco.linhas.append(Linha(LEAD, "wamid.agente.antes", "agente", "text", "Oi!", DE_DIA))
+    mensagem = banco.gravar_do_lead("quero falar com a corretora")
+    envio, alerta = EnvioFalso(), AlertaFalso()
+
+    await retomar([_pendente_de(mensagem)], espaco=0, espera=0, llm=IAFalsa(), enviar=envio, alertar=alerta, agora=lambda: DE_DIA)
+
+    assert [t for _, t in envio.enviados] == [DESCULPA, *ponte(HandoffReason.HUMAN_REQUEST)]
+    assert [m for _, m, _ in alerta.alertas] == ["human_request"]

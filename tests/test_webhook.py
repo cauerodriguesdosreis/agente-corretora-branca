@@ -390,10 +390,10 @@ def test_reacao_do_lead_e_gravada_sem_agendar_resposta(cliente, banco, agendados
 
 # --- kill switch (ADR 0007) ------------------------------------------------------
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app import ycloud
-from app.controle import Comando
+from app.controle import Comando, Pendente
 from app.repositorio import Controle
 
 ALERTA = "+5511933334444"
@@ -409,7 +409,7 @@ class ControleFalso:
         self.desde = DESLIGOU_EM
         self.ultimo = None
         self.chamadas = []
-        self.pendentes = 0
+        self.pendentes = ()
 
     def comandar(self, comando, telefone, wamid):
         self.chamadas.append((comando, telefone, wamid))
@@ -417,7 +417,7 @@ class ControleFalso:
             return None
         self.ultimo = wamid
         novo = {Comando.PARAR: False, Comando.LIGAR: True}.get(comando, self.ligado)
-        pendentes = self.pendentes if novo and not self.ligado else 0
+        pendentes = self.pendentes if comando is Comando.STATUS or (novo and not self.ligado) else ()
         self.ligado = novo
         return Controle(self.ligado, self.desde, pendentes)
 
@@ -491,22 +491,58 @@ def test_numero_liberado_tambem_comanda(com_alerta, banco, controle_falso, confi
     assert banco.chamadas == []
 
 
-def test_ligar_conta_as_conversas_pendentes(com_alerta, banco, controle_falso, confirmacoes, evento):
+@pytest.fixture
+def retomadas(monkeypatch):
+    lista = []
+
+    async def registrar(pendentes):
+        lista.append([p.telefone for p in pendentes])
+
+    monkeypatch.setattr(atendimento, "retomar", registrar)
+    return lista
+
+
+def _pendente(telefone, horas_atras):
+    quando = datetime.now(timezone.utc) - timedelta(hours=horas_atras)
+    return Pendente(telefone, "Maria", quando, quando, f"wamid.{telefone}", 1)
+
+
+def test_ligar_lista_e_retoma_so_o_que_esta_na_janela_e_o_agente_responderia(
+    com_alerta, banco, controle_falso, confirmacoes, retomadas, evento, monkeypatch
+):
+    # Modo teste: só LEAD é liberado; OUTRO é da corretora desde sempre.
+    monkeypatch.setenv("AGENTE_MODO", "teste")
     controle_falso.ligado = False
-    controle_falso.pendentes = 2
+    controle_falso.pendentes = (_pendente(LEAD, 1), _pendente(OUTRO, 1))
 
     postar(com_alerta, evento("inbound_texto", ALERTA, texto="Ligar agente"))
 
     (_, texto, _), = confirmacoes.enviados
-    assert texto == "Agente ligado ✅\n2 conversas receberam mensagem enquanto ele estava desligado; essas você responde"
+    assert "Ele já vai responder quem ficou esperando (1 cliente)" in texto
+    assert LEAD.lstrip("+") in texto and OUTRO.lstrip("+") not in texto
+    assert retomadas == [[LEAD]]
 
 
-def test_status_desligado_traz_desde_quando(com_alerta, banco, controle_falso, confirmacoes, evento):
+def test_ligar_nao_retoma_quem_passou_de_24h(com_alerta, banco, controle_falso, confirmacoes, retomadas, evento):
     controle_falso.ligado = False
+    controle_falso.pendentes = (_pendente(LEAD, 30),)
+
+    postar(com_alerta, evento("inbound_texto", ALERTA, texto="LIGAR AGENTE"))
+
+    assert "Responda você" in confirmacoes.enviados[0][1]
+    assert retomadas == []
+
+
+def test_status_nao_retoma_nada(com_alerta, banco, controle_falso, confirmacoes, retomadas, evento):
+    controle_falso.ligado = False
+    controle_falso.pendentes = (_pendente(LEAD, 1),)
 
     postar(com_alerta, evento("inbound_texto", ALERTA, texto="status agente"))
 
-    assert confirmacoes.enviados[0][1] == "O agente está desligado desde 16/12 às 14:05."
+    texto = confirmacoes.enviados[0][1]
+    assert texto.startswith("O agente está desligado desde 16/12 às 14h05.")
+    assert "Esperando resposta (1 cliente)" in texto
+    assert retomadas == []
 
 
 def test_reenvio_do_comando_nao_muda_nada_nem_confirma_de_novo(

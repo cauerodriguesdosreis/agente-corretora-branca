@@ -232,7 +232,10 @@ def test_situacao_traz_estado_e_ultima_mensagem_do_lead(conexao, exemplo):
     salvar_mensagem(conexao, replace(msg, wamid="wamid.segunda"))
     registrar_envio(conexao, TELEFONE, "wamid.agente", "Oie!")  # do agente não conta
 
-    assert situacao(conexao, TELEFONE) == Situacao(estado="agente", ultima_do_lead="wamid.segunda", agente_ligado=True)
+    # Mas conta como resposta depois da última do lead (respondida).
+    assert situacao(conexao, TELEFONE) == Situacao(
+        estado="agente", ultima_do_lead="wamid.segunda", agente_ligado=True, respondida=True
+    )
 
 
 def test_ultimas_mensagens_em_ordem_e_com_limite(conexao, exemplo):
@@ -423,10 +426,13 @@ def test_ligar_lista_so_as_conversas_que_ficaram_sem_resposta(conexao, exemplo):
     assert ligado.pendentes[0].nome == msg.nome
 
 
-def test_ligar_ja_ligado_nao_lista_pendentes(conexao, exemplo):
+def test_ligar_ja_ligado_tambem_lista_pendentes(conexao, exemplo):
     salvar_mensagem(conexao, ler_evento(exemplo("inbound_texto")))
 
-    assert aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w1").pendentes == ()
+    # Quem separa as paradas há mais de 5 min é o webhook (controle.parados).
+    ligado = aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w1")
+    assert (ligado.ligado, ligado.mudou, len(ligado.pendentes)) == (True, False, 1)
+    assert aplicar_comando(conexao, Comando.PARAR, ALERTA, "w2").mudou is True
 
 
 def test_status_lista_pendentes_e_parar_nao(conexao, exemplo):
@@ -647,3 +653,50 @@ def test_varios_dias_somam_so_as_janelas(conexao):
     conversa_com(conexao, ("lead", sp(11, 20)), ("agente", sp(14, 7)))
 
     assert metricas_de(conexao)["segundos_ate_primeira_resposta"] == 32 * 3600
+
+
+# --- boas-vindas não é resposta (ADR 0007) ---------------------------------------------
+
+
+def test_mensagem_da_noite_com_boas_vindas_continua_sem_resposta(conexao, exemplo):
+    from app.prompts import BOAS_VINDAS
+
+    msg = ler_evento(exemplo("inbound_texto"))
+    noite = datetime(2026, 12, 17, 1, 30, tzinfo=timezone.utc)  # 22h30 em São Paulo
+    salvar_mensagem(conexao, replace(msg, telefone="+5511900000001", wamid="a1", recebida_em=noite))
+    registrar_envio(conexao, "+5511900000001", "a.bv", BOAS_VINDAS)
+    salvar_mensagem(conexao, replace(msg, telefone="+5511900000001", wamid="a2", recebida_em=noite + timedelta(hours=1)))
+    # Desligado, sem boas-vindas: entra, e sem a marca.
+    salvar_mensagem(conexao, replace(msg, telefone="+5511900000002", wamid="b1", recebida_em=noite))
+
+    status = aplicar_comando(conexao, Comando.STATUS, ALERTA, "w.status")
+
+    assert [(p.telefone, p.desde, p.quantidade, p.ultima_wamid, p.boas_vindas) for p in status.pendentes] == [
+        ("+5511900000001", noite, 2, "a2", True),
+        ("+5511900000002", noite, 1, "b1", False),
+    ]
+    # Para o atendimento, a boas-vindas também não é resposta.
+    assert situacao(conexao, "+5511900000001").respondida is False
+
+
+def test_resposta_da_corretora_tira_da_lista_mesmo_depois_da_boas_vindas(conexao, exemplo):
+    from app.prompts import BOAS_VINDAS
+
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, replace(msg, telefone="+5511900000001", wamid="a1"))
+    registrar_envio(conexao, "+5511900000001", "a.bv", BOAS_VINDAS)
+    salvar_mensagem(conexao, replace(ler_evento(exemplo("eco_texto")), telefone="+5511900000001", wamid="a.eco"))
+
+    assert aplicar_comando(conexao, Comando.STATUS, ALERTA, "w.status").pendentes == ()
+
+
+def test_resposta_de_verdade_depois_da_boas_vindas_tira_da_lista(conexao, exemplo):
+    from app.prompts import BOAS_VINDAS
+
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, replace(msg, telefone="+5511900000001", wamid="a1"))
+    registrar_envio(conexao, "+5511900000001", "a.bv", BOAS_VINDAS)
+    registrar_envio(conexao, "+5511900000001", "a.resposta", "Bom dia! Tem sim 😊")
+
+    assert aplicar_comando(conexao, Comando.STATUS, ALERTA, "w.status").pendentes == ()
+    assert situacao(conexao, "+5511900000001").respondida is True

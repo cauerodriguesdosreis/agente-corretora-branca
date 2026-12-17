@@ -16,6 +16,14 @@ from pathlib import Path
 
 from app.guardrails import HandoffReason, check_outbound
 
+# Boas-vindas de fora do horário (app/atendimento.py). Fica aqui, e não no
+# atendimento, porque o repositório também precisa dela: não é resposta de
+# verdade, então não tira a conversa da lista de sem resposta (ADR 0007).
+BOAS_VINDAS = (
+    "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 Recebi sua mensagem! "
+    "Nosso atendimento é das 6h às 21h. Amanhã cedinho a gente continua, tá bom?"
+)
+
 ARQUIVO_SISTEMA = Path(__file__).with_name("sistema.md")
 ARQUIVO_PONTES = Path(__file__).with_name("pontes.md")
 

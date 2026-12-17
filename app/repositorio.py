@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 
 from app.controle import Comando, Pendente
 from app.eventos import TIPO_REACAO, Mensagem
+from app.prompts import BOAS_VINDAS
 
 
 class Resultado(str, Enum):
@@ -168,8 +169,10 @@ class Controle:
     ligado: bool
     # Quando o estado mudou por último.
     desde: datetime
-    # No LIGAR que religou e no STATUS: conversas sem resposta (ver pendentes).
+    # No LIGAR e no STATUS: conversas sem resposta (ver conversas_sem_resposta).
     pendentes: tuple[Pendente, ...] = ()
+    # O comando trocou o estado. LIGAR com mudou=False: já estava ligado.
+    mudou: bool = False
 
 
 def comandar(comando: Comando, telefone: str, wamid: str) -> Controle | None:
@@ -203,8 +206,11 @@ def aplicar_comando(
             return None
 
         novo = {Comando.PARAR: False, Comando.LIGAR: True}.get(comando, ligado)
+        mudou = novo != ligado
         pendentes: tuple[Pendente, ...] = ()
-        if comando is Comando.STATUS or (novo and not ligado):
+        # LIGAR com o agente já ligado também lista: quem chama separa as
+        # paradas há mais de 5 min (controle.parados), que são falha.
+        if comando in (Comando.STATUS, Comando.LIGAR):
             pendentes = tuple(conversas_sem_resposta(conexao))
         # No SET, agente_ligado é o valor antigo: só a troca de estado muda
         # atualizado_em e atualizado_por.
@@ -220,7 +226,7 @@ def aplicar_comando(
             """,
             {"novo": novo, "telefone": telefone, "wamid": wamid},
         ).fetchone()
-    return Controle(ligado=ligado, desde=desde, pendentes=pendentes)
+    return Controle(ligado=ligado, desde=desde, pendentes=pendentes, mudou=mudou)
 
 
 def _controle_travado(conexao: psycopg.Connection):
@@ -239,27 +245,39 @@ def conversas_sem_resposta(conexao: psycopg.Connection) -> list[Pendente]:
     lista, e a do lead que escreveu antes do PARAR, mas cuja resposta não
     saiu, entra. Reação não conta como mensagem nem como resposta. Conversa
     já passada para a corretora fica de fora: ela recebeu o alerta.
+
+    A boas-vindas de fora do horário também não é resposta: quem escreveu
+    à noite continua na lista, "desde" a primeira mensagem dele depois da
+    última resposta de verdade. boas_vindas diz se ele a recebeu.
     """
     linhas = conexao.execute(
         """
         WITH resposta AS (
             SELECT c.telefone,
-                   COALESCE(max(m.id) FILTER (WHERE m.autor <> 'lead'), 0) AS ultima
+                   COALESCE(max(m.id) FILTER (
+                       WHERE m.autor <> 'lead'
+                         AND NOT (m.autor = 'agente' AND m.texto = %(boas_vindas)s)
+                   ), 0) AS ultima
             FROM conversas AS c
             LEFT JOIN mensagens AS m ON m.telefone = c.telefone AND m.tipo <> %(reacao)s
             WHERE c.estado = 'agente'
             GROUP BY c.telefone
         )
         SELECT r.telefone, l.nome, min(m.recebida_em), max(m.recebida_em),
-               (array_agg(m.wamid ORDER BY m.id DESC))[1], count(*)
+               (array_agg(m.wamid ORDER BY m.id DESC))[1], count(*),
+               EXISTS (
+                   SELECT 1 FROM mensagens AS b
+                   WHERE b.telefone = r.telefone AND b.id > r.ultima
+                     AND b.autor = 'agente' AND b.texto = %(boas_vindas)s
+               )
         FROM resposta AS r
         JOIN leads AS l ON l.telefone = r.telefone
         JOIN mensagens AS m ON m.telefone = r.telefone AND m.id > r.ultima
                            AND m.autor = 'lead' AND m.tipo <> %(reacao)s
-        GROUP BY r.telefone, l.nome
+        GROUP BY r.telefone, l.nome, r.ultima
         ORDER BY min(m.recebida_em), r.telefone
         """,
-        {"reacao": TIPO_REACAO},
+        {"reacao": TIPO_REACAO, "boas_vindas": BOAS_VINDAS},
     ).fetchall()
     return [Pendente(*linha) for linha in linhas]
 
@@ -295,6 +313,10 @@ class Situacao:
     ultima_do_lead: str | None
     # Kill switch (ADR 0007). Sem a linha em controle_agente, False.
     agente_ligado: bool
+    # Já há resposta de verdade (do agente, sem contar a boas-vindas, ou da
+    # corretora) depois da última mensagem do lead. Só a retomada olha: duas
+    # retomadas da mesma conversa (LIGAR e a da manhã) não respondem duas vezes.
+    respondida: bool = False
 
 
 def executar(funcao, *args):
@@ -307,20 +329,29 @@ def situacao(conexao: psycopg.Connection, telefone: str) -> Situacao:
     linha = conexao.execute(
         """
         SELECT
-            (SELECT estado FROM conversas WHERE telefone = %s),
+            (SELECT estado FROM conversas WHERE telefone = %(telefone)s),
             (SELECT wamid FROM mensagens
-             WHERE telefone = %s AND autor = 'lead' AND tipo <> %s
+             WHERE telefone = %(telefone)s AND autor = 'lead' AND tipo <> %(reacao)s
              ORDER BY id DESC LIMIT 1),
-            (SELECT agente_ligado FROM controle_agente WHERE id = 1)
+            (SELECT agente_ligado FROM controle_agente WHERE id = 1),
+            EXISTS (
+                SELECT 1 FROM mensagens AS r
+                WHERE r.telefone = %(telefone)s AND r.autor <> 'lead' AND r.tipo <> %(reacao)s
+                  AND NOT (r.autor = 'agente' AND r.texto = %(boas_vindas)s)
+                  AND r.id > COALESCE((
+                      SELECT max(id) FROM mensagens
+                      WHERE telefone = %(telefone)s AND autor = 'lead' AND tipo <> %(reacao)s
+                  ), 0)
+            )
         """,
-        (telefone, telefone, TIPO_REACAO),
+        {"telefone": telefone, "reacao": TIPO_REACAO, "boas_vindas": BOAS_VINDAS},
     ).fetchone()
     ligado = linha[2]
     if ligado is None:
         # Desligado na dúvida: um banco sem a linha (schema antigo no Neon)
         # não pode deixar o agente falar sem kill switch.
         print(AVISO_SEM_CONTROLE)
-    return Situacao(estado=linha[0], ultima_do_lead=linha[1], agente_ligado=bool(ligado))
+    return Situacao(estado=linha[0], ultima_do_lead=linha[1], agente_ligado=bool(ligado), respondida=linha[3])
 
 
 def ultimas_mensagens(conexao: psycopg.Connection, telefone: str, limite: int) -> list[Registro]:

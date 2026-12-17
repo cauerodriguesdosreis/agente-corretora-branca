@@ -42,6 +42,7 @@ _ESPACOS = re.compile(r"\s+")
 
 DESLIGADO = "Agente desligado ✅ Ele não responde mais ninguém até você mandar LIGAR AGENTE."
 LIGADO = "Agente ligado ✅"
+JA_LIGADO = "O agente já estava ligado ✅"
 
 # Conversa que escreveu há mais tempo que isso fica com a corretora: passadas
 # 24 h da última mensagem do lead, o WhatsApp só aceita modelo aprovado pela
@@ -68,6 +69,9 @@ class Pendente:
     ultima_em: datetime
     ultima_wamid: str
     quantidade: int
+    # Recebeu a boas-vindas de fora do horário depois da última resposta: a
+    # retomada responde sem pedir desculpa, porque ele não ficou no vácuo.
+    boas_vindas: bool = False
 
 
 def normalizar(texto: str) -> str:
@@ -103,17 +107,24 @@ def dentro_da_janela(pendente: Pendente, agora: datetime) -> bool:
     return agora - pendente.ultima_em < JANELA_DA_RETOMADA
 
 
+def parados(pendentes: Sequence[Pendente], agora: datetime) -> list[Pendente]:
+    """Com o agente ligado, só as paradas há mais de 5 min são falha; as outras estão na espera normal."""
+    return [p for p in pendentes if agora - p.ultima_em >= FOLGA_COM_AGENTE_LIGADO]
+
+
 def confirmacao(
     comando: Comando,
     ligado: bool,
     desde: datetime,
     pendentes: Sequence[Pendente] = (),
     agora: datetime | None = None,
+    ja_ligado: bool = False,
 ) -> str:
     """Texto fixo que volta para quem mandou o comando.
 
     pendentes: conversas que ninguém respondeu, mais antigas primeiro.
     - LIGAR: as de até 23 h o agente retoma sozinho; as outras ficam com ela.
+      ja_ligado (o LIGAR não mudou nada): só as paradas há mais de 5 min.
     - STATUS: lista as que esperam resposta, desligado ou ligado (ligado, só
       as paradas há mais de 5 min, que são falha, e não a espera normal).
     """
@@ -122,9 +133,11 @@ def confirmacao(
         return DESLIGADO
 
     if comando is Comando.LIGAR:
+        if ja_ligado:
+            pendentes = parados(pendentes, agora)
         retoma = [p for p in pendentes if dentro_da_janela(p, agora)]
         ficam = [p for p in pendentes if not dentro_da_janela(p, agora)]
-        partes = [LIGADO]
+        partes = [JA_LIGADO if ja_ligado else LIGADO]
         if retoma:
             partes += [f"Ele já vai responder quem ficou esperando ({_clientes(len(retoma))}):", _lista(retoma, agora)]
         if ficam:
@@ -136,12 +149,12 @@ def confirmacao(
         return "\n\n".join(partes)
 
     if ligado:
-        parados = [p for p in pendentes if agora - p.ultima_em >= FOLGA_COM_AGENTE_LIGADO]
-        if not parados:
+        sem_resposta = parados(pendentes, agora)
+        if not sem_resposta:
             return "O agente está ligado."
         return "\n\n".join(
-            [f"O agente está ligado, mas há conversa sem resposta ({_clientes(len(parados))}). Responda você:",
-             _lista(parados, agora)]
+            [f"O agente está ligado, mas há conversa sem resposta ({_clientes(len(sem_resposta))}). Responda você:",
+             _lista(sem_resposta, agora)]
         )
 
     partes = [f"O agente está desligado desde {_quando(desde, agora)}."]

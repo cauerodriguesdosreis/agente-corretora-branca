@@ -21,6 +21,7 @@ from app.controle import Pendente
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, SERVICE_END, HandoffReason, within_service_hours
 from app.llm import ClienteLLM, LimiteDoProvedor, ler_limite_historico
+from app.prompts import BOAS_VINDAS
 from app.repositorio import Registro
 
 # O lead costuma mandar várias mensagens seguidas ("Oi" / "vi o anúncio" /
@@ -28,10 +29,6 @@ from app.repositorio import Registro
 # e não uma resposta para cada mensagem.
 ESPERA_SEGUNDOS = 6
 
-BOAS_VINDAS = (
-    "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 Recebi sua mensagem! "
-    "Nosso atendimento é das 6h às 21h. Amanhã cedinho a gente continua, tá bom?"
-)
 
 # Retomada depois do LIGAR AGENTE: o lead esperou, então a resposta começa
 # pedindo desculpa. Texto fixo, como a ponte.
@@ -60,7 +57,15 @@ async def processar(
     agora: Callable[[], datetime] | None = None,
     alertar: Alertar | None = None,
     retomada: bool = False,
+    desculpa: bool | None = None,
 ) -> None:
+    """Responde às mensagens do lead ainda sem resposta.
+
+    retomada: veio do LIGAR AGENTE (ou da retomada da manhã), e não de uma
+    mensagem nova; aí uma conversa que já teve resposta não responde de novo.
+    desculpa: põe a DESCULPA antes da resposta; padrão, igual a retomada.
+    """
+    desculpa = retomada if desculpa is None else desculpa
     telefone = mensagem.telefone
     numero = mascarar(telefone)
     # Só existe depois que o turno chega à IA (ou à passagem de entrada):
@@ -70,7 +75,7 @@ async def processar(
     try:
         await asyncio.sleep(ESPERA_SEGUNDOS if espera is None else espera)
 
-        if not await _ainda_e_a_vez(mensagem, numero):
+        if not await _ainda_e_a_vez(mensagem, numero, retomada):
             return
 
         momento = (agora or _agora)()
@@ -136,7 +141,7 @@ async def processar(
             await _salvar_lead(
                 telefone, numero, status=NUTRICAO if motivo_nutricao else ESCALADO, motivo_nutricao=motivo_nutricao
             )
-            if retomada:
+            if desculpa:
                 turno = replace(turno, baloes=com_desculpa(turno.baloes))
             await _passar(telefone, turno, enviar, alertar, numero)
             return
@@ -148,11 +153,11 @@ async def processar(
         # A IA leva alguns segundos: confere de novo antes de enviar. Se o
         # lead escreveu nesse meio-tempo, o processamento da mensagem nova
         # responde tudo; se a corretora assumiu, o agente não fala por cima.
-        if not await _ainda_e_a_vez(mensagem, numero):
+        if not await _ainda_e_a_vez(mensagem, numero, retomada):
             resultado = metricas.DESCARTADO
             return
 
-        baloes = com_desculpa(turno.baloes) if retomada else turno.baloes
+        baloes = com_desculpa(turno.baloes) if desculpa else turno.baloes
         if await _enviar_baloes(telefone, baloes, enviar, numero):
             resultado = metricas.RESPONDEU
             print(f"Agente respondeu: {len(baloes)} balão(ões){' (retomada)' if retomada else ''} {numero}")
@@ -174,6 +179,9 @@ async def retomar(pendentes: Sequence[Pendente], *, espaco: float | None = None,
     com a última mensagem do lead: se ele escreveu de novo, se a corretora
     respondeu pelo app ou se o agente foi desligado no meio, aquela conversa
     para sozinha. Fora do horário, vale a boas-vindas, como sempre.
+
+    A DESCULPA vai só para quem não recebeu nada: quem recebeu a boas-vindas
+    de noite ouviu que a conversa continuava de manhã, e é o que acontece.
     """
     for posicao, pendente in enumerate(pendentes):
         if posicao:
@@ -188,7 +196,7 @@ async def retomar(pendentes: Sequence[Pendente], *, espaco: float | None = None,
             origem_anuncio=None,
             recebida_em=pendente.ultima_em,
         )
-        await processar(mensagem, retomada=True, **parametros)
+        await processar(mensagem, retomada=True, desculpa=not pendente.boas_vindas, **parametros)
 
 
 def com_desculpa(baloes: Sequence[str]) -> list[str]:
@@ -214,19 +222,31 @@ def separar_novas(
     mensagens anteriores. A nova é só ela; sem este caso, ela ficaria sem
     resposta.
 
+    Boas-vindas de fora do horário não é resposta: o lead que escreveu à
+    noite tem as mensagens de antes e de depois dela respondidas de manhã.
+    Ela vai para o histórico, antes das novas, para a IA saber que o agente
+    já se apresentou (e o primeiro contato não repetir a apresentação).
+
     O histórico leva só as `limite` mensagens que sobram (padrão:
     LLM_MAX_HISTORY_MESSAGES).
     """
     limite = limite or ler_limite_historico()
     posicao = next((i for i in range(len(registros) - 1, -1, -1) if registros[i].wamid == wamid), None)
-    if posicao is not None and posicao < len(registros) - 1:
-        resto = list(registros[:posicao]) + list(registros[posicao + 1 :])
+    depois = registros[posicao + 1 :] if posicao is not None else []
+    if any(not e_boas_vindas(r) for r in depois):
+        resto = list(registros[:posicao]) + list(depois)
         return resto[-limite:], [registros[posicao]]
 
     corte = len(registros)
-    while corte > 0 and registros[corte - 1].autor == "lead":
+    while corte > 0 and (registros[corte - 1].autor == "lead" or e_boas_vindas(registros[corte - 1])):
         corte -= 1
-    return list(registros[:corte])[-limite:], list(registros[corte:])
+    cauda = registros[corte:]
+    historico = [*registros[:corte], *(r for r in cauda if r.autor != "lead")]
+    return historico[-limite:], [r for r in cauda if r.autor == "lead"]
+
+
+def e_boas_vindas(registro: Registro) -> bool:
+    return registro.autor == "agente" and registro.texto == BOAS_VINDAS
 
 
 def inicio_fora_do_horario(momento: datetime) -> datetime:
@@ -281,7 +301,7 @@ async def _salvar_lead(
     print(f"Ficha do lead: campos={','.join(gravados)} {numero}")
 
 
-async def _ainda_e_a_vez(mensagem: Mensagem, numero: str) -> bool:
+async def _ainda_e_a_vez(mensagem: Mensagem, numero: str, retomada: bool = False) -> bool:
     situacao = await _banco(repositorio.situacao, mensagem.telefone)
     if not situacao.agente_ligado:
         _log_desligado(numero)
@@ -291,6 +311,11 @@ async def _ainda_e_a_vez(mensagem: Mensagem, numero: str) -> bool:
         return False
     if situacao.estado != "agente":
         print(f"Atendimento: conversa com a corretora, agente em silêncio {numero}")
+        return False
+    # Só na retomada: numa mensagem nova, resposta gravada depois dela é a
+    # corrida de separar_novas, e a mensagem ainda precisa de resposta.
+    if retomada and situacao.respondida:
+        print(f"Atendimento: retomada de conversa que já teve resposta, nada enviado {numero}")
         return False
     return True
 

@@ -75,8 +75,12 @@ class BancoFalso:
         return Mensagem(wamid, telefone, "lead", tipo, texto, None, None, None)
 
     def situacao(self, telefone):
-        do_lead = [l.wamid for l in self.linhas if l.telefone == telefone and l.autor == "lead"]
-        return Situacao(self.estados.get(telefone), do_lead[-1] if do_lead else None, self.ligado)
+        da_conversa = [l for l in self.linhas if l.telefone == telefone]
+        do_lead = [i for i, l in enumerate(da_conversa) if l.autor == "lead"]
+        depois = da_conversa[do_lead[-1] + 1 :] if do_lead else da_conversa
+        respondida = any(not (l.autor == "agente" and l.texto == BOAS_VINDAS) for l in depois)
+        ultima = da_conversa[do_lead[-1]].wamid if do_lead else None
+        return Situacao(self.estados.get(telefone), ultima, self.ligado, respondida)
 
     def ultimas_mensagens(self, telefone, limite):
         da_conversa = [l for l in self.linhas if l.telefone == telefone][-limite:]
@@ -978,3 +982,61 @@ async def test_preco_invalido_no_meio_do_caminho_nao_impede_a_resposta(banco, en
 
     assert [t for _, t in envio.enviados] == ["Perfeito!"]
     assert f"Falha ao registrar o turno: RuntimeError {NUMERO_MASCARADO}" in capsys.readouterr().out
+
+
+# --- lead que escreveu fora do horário (boas-vindas não é resposta) -------------------
+
+
+def _pendente_noturno(mensagem: Mensagem, boas_vindas: bool) -> Pendente:
+    return Pendente(mensagem.telefone, None, DE_NOITE, DE_NOITE, mensagem.wamid, 1, boas_vindas)
+
+
+async def test_ligar_de_manha_retoma_quem_recebeu_a_boas_vindas_sem_desculpa(banco, envio):
+    banco.relogio = DE_NOITE
+    mensagem = banco.gravar_do_lead("tem apartamento em Interlagos?")
+    await processar(mensagem, espera=0, llm=IAFalsa(), enviar=envio, agora=lambda: DE_NOITE)
+    assert envio.enviados == [(LEAD, BOAS_VINDAS)]
+
+    ia = IAFalsa("Tem sim em Interlagos! 😊")
+    await retomar([_pendente_noturno(mensagem, True)], espaco=0, espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    # Sem DESCULPA e sem a apresentação: a boas-vindas já apresentou o agente.
+    assert envio.enviados[1:] == [(LEAD, "Tem sim em Interlagos! 😊")]
+    # A pergunta da noite é a mensagem nova, e a boas-vindas vai no histórico.
+    chat = ia.chamadas[0]
+    assert chat[-1] == {"role": "user", "content": "tem apartamento em Interlagos?"}
+    assert chat[-2] == {"role": "assistant", "content": BOAS_VINDAS}
+
+
+async def test_desligado_sem_boas_vindas_retoma_com_desculpa(banco, envio):
+    banco.linhas.append(Linha(LEAD, "wamid.agente.antes", "agente", "text", "Oi!", DE_DIA))
+    mensagem = banco.gravar_do_lead("quero visitar")
+
+    await retomar(
+        [_pendente_noturno(mensagem, False)], espaco=0, espera=0, llm=IAFalsa("Maravilha!"), enviar=envio, agora=lambda: DE_DIA
+    )
+
+    assert envio.enviados == [(LEAD, DESCULPA), (LEAD, "Maravilha!")]
+
+
+async def test_retomada_de_conversa_ja_respondida_nao_responde_de_novo(banco, envio, capsys):
+    mensagem = banco.gravar_do_lead("quero visitar")
+    pendente = _pendente_noturno(mensagem, False)
+    # LIGAR e a retomada da manhã pegaram a mesma conversa.
+    await retomar([pendente], espaco=0, espera=0, llm=IAFalsa("Maravilha!"), enviar=envio, agora=lambda: DE_DIA)
+    await retomar([pendente], espaco=0, espera=0, llm=IAFalsa("De novo!"), enviar=envio, agora=lambda: DE_DIA)
+
+    assert "De novo!" not in [t for _, t in envio.enviados]
+    assert f"retomada de conversa que já teve resposta, nada enviado {NUMERO_MASCARADO}" in capsys.readouterr().out
+
+
+def test_separar_novas_nao_conta_a_boas_vindas_como_resposta():
+    antes = Registro("agente", "text", "Oi!", "w0")
+    l1 = Registro("lead", "text", "tem em Interlagos?", "w1")
+    bv = Registro("agente", "text", BOAS_VINDAS, "w2")
+    l2 = Registro("lead", "text", "e no Grajaú?", "w3")
+
+    # Retomada pela única mensagem da noite, com a boas-vindas depois dela.
+    assert separar_novas([antes, l1, bv], "w1") == ([antes, bv], [l1])
+    # Escreveu de novo depois da boas-vindas: as duas são novas.
+    assert separar_novas([antes, l1, bv, l2], "w3") == ([antes, bv], [l1, l2])

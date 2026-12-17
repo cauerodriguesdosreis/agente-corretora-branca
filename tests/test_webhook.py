@@ -417,9 +417,9 @@ class ControleFalso:
             return None
         self.ultimo = wamid
         novo = {Comando.PARAR: False, Comando.LIGAR: True}.get(comando, self.ligado)
-        pendentes = self.pendentes if comando is Comando.STATUS or (novo and not self.ligado) else ()
-        self.ligado = novo
-        return Controle(self.ligado, self.desde, pendentes)
+        pendentes = self.pendentes if comando in (Comando.STATUS, Comando.LIGAR) else ()
+        mudou, self.ligado = novo != self.ligado, novo
+        return Controle(self.ligado, self.desde, pendentes, mudou)
 
 
 class EnvioFalso:
@@ -519,6 +519,27 @@ def test_ligar_lista_e_retoma_so_o_que_esta_na_janela_e_o_agente_responderia(
 
     (_, texto, _), = confirmacoes.enviados
     assert "Ele já vai responder quem ficou esperando (1 cliente)" in texto
+    assert LEAD.lstrip("+") in texto and OUTRO.lstrip("+") not in texto
+    assert retomadas == [[LEAD]]
+
+
+def _pendente_ha(telefone, minutos_atras):
+    quando = datetime.now(timezone.utc) - timedelta(minutes=minutos_atras)
+    return Pendente(telefone, "Maria", quando, quando, f"wamid.{telefone}", 1)
+
+
+def test_ligar_ja_ligado_retoma_so_as_paradas_ha_mais_de_5_minutos(
+    com_alerta, banco, controle_falso, confirmacoes, retomadas, evento, monkeypatch
+):
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    controle_falso.ligado = True
+    # A de 1 min ainda está com o próprio processamento (espera de 6 s, IA).
+    controle_falso.pendentes = (_pendente_ha(LEAD, 40), _pendente_ha(OUTRO, 1))
+
+    postar(com_alerta, evento("inbound_texto", ALERTA, texto="LIGAR AGENTE"))
+
+    texto = confirmacoes.enviados[0][1]
+    assert texto.startswith("O agente já estava ligado ✅")
     assert LEAD.lstrip("+") in texto and OUTRO.lstrip("+") not in texto
     assert retomadas == [[LEAD]]
 

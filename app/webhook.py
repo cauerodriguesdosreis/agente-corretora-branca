@@ -124,7 +124,12 @@ async def _comando(
     # não está liberado é da corretora desde sempre, e não "ficou sem resposta".
     pendentes = [p for p in estado.pendentes if pode_responder(p.telefone, config)]
     agora = datetime.now(SAO_PAULO)
-    texto = controle.confirmacao(comando, estado.ligado, estado.desde, pendentes, agora)
+    # LIGAR que não mudou nada: o agente já estava ligado, e só as conversas
+    # paradas há mais de 5 min são falha; as outras o atendimento já responde.
+    ja_ligado = comando is Comando.LIGAR and not estado.mudou
+    if ja_ligado:
+        pendentes = controle.parados(pendentes, agora)
+    texto = controle.confirmacao(comando, estado.ligado, estado.desde, pendentes, agora, ja_ligado)
     # Depois do 200, como o atendimento: o envio leva segundos. A confirmação
     # vem antes da retomada, para ela saber que o agente vai responder.
     background_tasks.add_task(_confirmar, mensagem, texto, comando)

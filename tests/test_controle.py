@@ -157,3 +157,13 @@ def test_status_ligado_so_lista_conversa_parada_ha_mais_de_5_minutos():
     texto = confirmacao(Comando.STATUS, True, DESDE, [na_espera, parada], AGORA)
     assert "sem resposta (1 cliente)" in texto
     assert "5511900000002" in texto and "5511900000001" not in texto
+
+
+def test_ligar_ja_ligado_lista_so_as_paradas_ha_mais_de_5_minutos():
+    na_espera = pendente("+5511900000001", desde=AGORA - timedelta(seconds=20))
+    parada = pendente("+5511900000002", desde=AGORA - timedelta(minutes=40))
+
+    assert confirmacao(Comando.LIGAR, True, DESDE, [na_espera], AGORA, ja_ligado=True) == "O agente já estava ligado ✅"
+    texto = confirmacao(Comando.LIGAR, True, DESDE, [na_espera, parada], AGORA, ja_ligado=True)
+    assert texto.startswith("O agente já estava ligado ✅\n\nEle já vai responder quem ficou esperando (1 cliente):")
+    assert "5511900000002" in texto and "5511900000001" not in texto

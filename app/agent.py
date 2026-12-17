@@ -23,7 +23,7 @@ from typing import Any, Protocol
 from app import ferramentas
 from app import llm as llm_modulo
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
-from app.prompts import ponte, prompt_do_sistema
+from app.prompts import CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
 
 MAX_BALOES = 3
 # Primeiro balão da conversa, fixo e fora do limite de MAX_BALOES. Pelo
@@ -141,13 +141,14 @@ def _passagem(
 def _passagem_pedida_pela_ia(
     pedido: dict[str, str], history: Sequence[MensagemDaConversa], **extras: Any
 ) -> Turno:
-    """Passagem pela ferramenta. Dia, horário e local já vêm conferidos com a agenda.
+    """Passagem pela ferramenta. Dia, horário e local já vêm conferidos com a agenda,
+    e a preferência do sem_horario, com o tamanho.
 
     Ainda assim a ponte preenchida passa pelo check_outbound, porque leva
     texto que veio da IA; bloqueada, vai a ponte do rascunho bloqueado.
     """
     motivo = HandoffReason(pedido["passagem"])
-    detalhe = {k: pedido[k] for k in ("dia", "horario", "local")} if motivo is HandoffReason.VISIT_CHOSEN else None
+    detalhe = {k: pedido[k] for k in CAMPOS_POR_MOTIVO.get(motivo.value, ())} or None
     turno = _passagem(motivo, history, detalhe, **extras)
     verificacao = check_outbound(turno.text)
     if not verificacao.allowed:

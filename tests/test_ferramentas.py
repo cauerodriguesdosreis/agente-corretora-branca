@@ -331,9 +331,30 @@ def test_executar_nunca_levanta_excecao(nome, argumentos):
 # --- passar_para_corretora -------------------------------------------------------
 
 
-@pytest.mark.parametrize("motivo", ["insistiu_em_valor", "irritado", "sem_horario"])
+@pytest.mark.parametrize("motivo", ["insistiu_em_valor", "irritado"])
 def test_passagem_sem_visita_so_precisa_do_motivo(motivo):
     assert passar_para_corretora(motivo) == {"passagem": motivo}
+
+
+def test_sem_horario_leva_a_preferencia_do_lead():
+    resultado = passar_para_corretora("sem_horario", preferencia="  sábado   de manhã. ")
+
+    assert resultado == {"passagem": "sem_horario", "preferencia": "sábado de manhã"}
+
+
+@pytest.mark.parametrize(
+    "argumentos, erro",
+    [
+        ({}, "falta preferencia"),
+        ({"preferencia": "  "}, "falta preferencia"),
+        ({"preferencia": "sábado de manhã " * 5}, "curta"),
+        ({"preferencia": "sábado {dia}"}, "curta"),
+    ],
+)
+def test_sem_horario_sem_preferencia_volta_erro_para_a_ia(argumentos, erro):
+    resultado = json.loads(executar("passar_para_corretora", json.dumps({"motivo": "sem_horario", **argumentos})))
+
+    assert erro in resultado["erro"]
 
 
 def test_visita_escolhida_devolve_o_que_vai_na_ponte():

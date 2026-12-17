@@ -38,6 +38,14 @@ def test_texto_traz_numero_motivo_e_visita():
     assert "Visita" not in texto_do_alerta(LEAD, "irritado")
 
 
+def test_texto_do_sem_horario_traz_a_preferencia():
+    texto = texto_do_alerta(LEAD, "sem_horario", {"preferencia": "sábado de manhã"})
+
+    assert "combine o horário com o cliente" in texto
+    assert "Prefere: sábado de manhã" in texto
+    assert "Visita" not in texto
+
+
 def test_remetente_padrao_e_o_numero_da_empresa():
     config = ler_configuracao({"ALERTA_NUMERO": CORRETORA, "WHATSAPP_NUMERO_EMPRESA": EMPRESA})
     assert (config.numero, config.remetente) == (CORRETORA, EMPRESA)

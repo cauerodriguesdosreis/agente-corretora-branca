@@ -1,6 +1,6 @@
 Mensagens-ponte: o que o lead recebe quando a conversa passa para a Corretora Branca (ADR 0005).
 
-Cada bloco começa com "# " e o motivo, e o texto vem embaixo. Linha em branco separa os balões (no máximo 3). Na visita, {dia}, {horario} e {local} são trocados pelo que o lead escolheu; nos outros motivos não use chaves. O servidor confere este arquivo na subida e não sobe se faltar um motivo ou se um texto quebrar as travas do documento 04 (preço, prazo, promessa de crédito).
+Cada bloco começa com "# " e o motivo, e o texto vem embaixo. Linha em branco separa os balões (no máximo 3). Na visita, {dia}, {horario} e {local} são trocados pelo que o lead escolheu; no sem_horario, {preferencia} é o dia e o horário que o lead disse que prefere; nos outros motivos não use chaves. O servidor confere este arquivo na subida e não sobe se faltar um motivo ou se um texto quebrar as travas do documento 04 (preço, prazo, promessa de crédito).
 
 # visita_escolhida
 
@@ -42,4 +42,4 @@ Desculpa se não te ajudei do jeito que você precisava. Já vou avisar a Corret
 
 # sem_horario
 
-Sem problema! Vou ver com a Corretora Branca um horário que funcione pra você, e ela te chama por aqui 😊
+Sem problema! Anotei aqui: {preferencia}. A Corretora Branca vê a agenda e combina com você por aqui 😊

@@ -363,6 +363,37 @@ def test_passagem_sem_visita_manda_a_ponte_do_motivo():
     assert turno.baloes == ponte(HandoffReason.INSISTED_ON_PRICE)
 
 
+def test_sem_horario_manda_a_ponte_com_a_preferencia():
+    pedido = '{"motivo": "sem_horario", "preferencia": "sábado de manhã"}'
+    ia = IAFalsa(pede(("1", "passar_para_corretora", pedido)))
+
+    turno = respond(["sábado de manhã fica melhor"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is HandoffReason.NO_TIME_FITS
+    assert turno.detalhe == {"preferencia": "sábado de manhã"}
+    assert turno.baloes == ponte(HandoffReason.NO_TIME_FITS, {"preferencia": "sábado de manhã"})
+    assert "sábado de manhã" in turno.text
+
+
+def test_sem_horario_com_preferencia_que_quebra_a_trava_vira_rascunho_bloqueado():
+    pedido = '{"motivo": "sem_horario", "preferencia": "parcela de 800 por mês"}'
+    ia = IAFalsa(pede(("1", "passar_para_corretora", pedido)))
+
+    turno = respond(["nenhum serve"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is HandoffReason.BLOCKED_DRAFT
+    assert "800" not in turno.text
+
+
+def test_sem_horario_sem_preferencia_volta_erro_e_a_ia_pergunta():
+    ia = IAFalsa(pede(("1", "passar_para_corretora", '{"motivo": "sem_horario"}')), "Qual dia e horário ficam melhor pra você?")
+
+    turno = respond(["nenhum desses dá"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is None
+    assert "falta preferencia" in json.loads(ia.chamadas[1][-1]["content"])["erro"]
+
+
 def test_visita_sem_local_volta_erro_e_a_ia_pergunta():
     sem_local = '{"motivo": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h"}'
     ia = IAFalsa(pede(("1", "passar_para_corretora", sem_local)), "Qual plantão fica melhor pra você?")

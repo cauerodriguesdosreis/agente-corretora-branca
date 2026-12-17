@@ -288,13 +288,21 @@ def _locais(texto: str) -> list[str]:
 # código pega antes dela, em guardrails.check_inbound.
 MOTIVOS_PASSAGEM = ("visita_escolhida", "insistiu_em_valor", "irritado", "sem_horario")
 VISITA = "visita_escolhida"
+SEM_HORARIO = "sem_horario"
+# A preferência vai para a ponte que o lead lê: curta e numa linha só, para
+# a IA não usar o campo para escrever uma resposta inteira.
+MAX_PREFERENCIA = 60
 HORARIOS_OFERECIDOS = tuple(h for horarios in HORARIOS_POR_PERIODO.values() for h in horarios)
 # "segunda-feira, 15/12", como consultar_horarios_plantao devolve, ou só "segunda".
 _DIA = re.compile(rf"({'|'.join(map(re.escape, NOMES_DIAS))}|{'|'.join(map(re.escape, DIAS_SEMANA))})(, \d{{2}}/\d{{2}})?")
 
 
 def passar_para_corretora(
-    motivo: str, dia: str | None = None, horario: str | None = None, local: str | None = None
+    motivo: str,
+    dia: str | None = None,
+    horario: str | None = None,
+    local: str | None = None,
+    preferencia: str | None = None,
 ) -> dict[str, Any]:
     """Confere o pedido de passagem; quem passa a conversa e manda a ponte é o agente.
 
@@ -302,10 +310,16 @@ def passar_para_corretora(
     por isso só passam se vierem da agenda: horário oferecido, local da lista
     do plantão e dia no formato de consultar_horarios_plantao. Faltando ou
     fora disso, o erro volta para a IA perguntar ao lead.
+
+    Em sem_horario, a preferência do lead (dia e horário que ficam melhor
+    para ele) é obrigatória: a corretora acerta o horário com ela, e o lead
+    lê na ponte que foi anotada. Sem ela, o erro manda a IA perguntar.
     """
     chave = _normalizar(_texto_opcional("motivo", motivo) or "")
     if chave not in MOTIVOS_PASSAGEM:
         raise ValueError(f"motivo deve ser um de: {', '.join(MOTIVOS_PASSAGEM)}")
+    if chave == SEM_HORARIO:
+        return {"passagem": chave, "preferencia": _preferencia(preferencia)}
     if chave != VISITA:
         return {"passagem": chave}
 
@@ -329,6 +343,21 @@ def passar_para_corretora(
     if local_ok is None:
         raise ValueError(f"local deve ser um plantão da agenda: {', '.join(locais)}")
     return {"passagem": VISITA, "dia": dia_ok, "horario": horario_ok, "local": local_ok}
+
+
+def _preferencia(valor: Any) -> str:
+    texto = " ".join((_texto_opcional("preferencia", valor) or "").split())
+    if not texto:
+        raise ValueError(
+            "para sem_horario falta preferencia: pergunte ao lead qual dia e horário ficam melhor pra ele"
+        )
+    if len(texto) > MAX_PREFERENCIA or any(c in texto for c in "{}"):
+        raise ValueError(
+            f"preferencia deve ser curta (até {MAX_PREFERENCIA} letras), só o dia e o horário que o lead disse. "
+            "Ex.: sábado de manhã"
+        )
+    # Sem ponto no fim: a ponte continua a frase depois dela.
+    return texto.rstrip(".!")
 
 
 def _todos_os_locais() -> list[str]:
@@ -440,7 +469,8 @@ FERRAMENTAS: list[dict[str, Any]] = [
                 "visita_escolhida (o lead já escolheu horário e local; dia, horario e local são "
                 "obrigatórios e vêm de consultar_horarios_plantao), insistiu_em_valor (terceira "
                 "pergunta de valor), irritado (o lead se irritou) e sem_horario (nenhum horário "
-                "serviu). Se voltar erro, pergunte ao lead o que falta."
+                "oferecido serviu e o lead já disse o dia e o horário que prefere; preferencia é "
+                "obrigatória). Se voltar erro, pergunte ao lead o que falta."
             ),
             "parameters": {
                 "type": "object",
@@ -457,6 +487,10 @@ FERRAMENTAS: list[dict[str, Any]] = [
                     "local": {
                         "type": "string",
                         "description": "Só na visita: o plantão que o lead escolheu. Ex.: Interlagos.",
+                    },
+                    "preferencia": {
+                        "type": "string",
+                        "description": "Só em sem_horario: o dia e o horário que o lead disse que prefere, curto. Ex.: sábado de manhã.",
                     },
                 },
                 "required": ["motivo"],

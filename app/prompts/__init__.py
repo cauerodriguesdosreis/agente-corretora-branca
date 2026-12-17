@@ -20,12 +20,15 @@ ARQUIVO_SISTEMA = Path(__file__).with_name("sistema.md")
 ARQUIVO_PONTES = Path(__file__).with_name("pontes.md")
 
 MAX_BALOES_PONTE = 3
-# Só a ponte da visita leva o que o lead escolheu; nas outras, uma chave
-# seria erro de digitação que chegaria ao lead como "{dia}".
+# Só a ponte da visita e a do sem_horario levam o que o lead disse; nas
+# outras, uma chave seria erro de digitação que chegaria ao lead como "{dia}".
 CAMPOS_DA_VISITA = frozenset({"dia", "horario", "local"})
-_CAMPOS_POR_MOTIVO = {HandoffReason.VISIT_CHOSEN.value: CAMPOS_DA_VISITA}
-# Valores de exemplo para conferir a ponte da visita contra as travas.
-_VISITA_DE_EXEMPLO = {"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}
+CAMPOS_POR_MOTIVO = {
+    HandoffReason.VISIT_CHOSEN.value: CAMPOS_DA_VISITA,
+    HandoffReason.NO_TIME_FITS.value: frozenset({"preferencia"}),
+}
+# Valores de exemplo para conferir essas pontes contra as travas.
+_EXEMPLOS = {"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos", "preferencia": "sábado de manhã"}
 
 _CABECALHO = re.compile(r"^# (.*)$", re.MULTILINE)
 _LINHA_EM_BRANCO = re.compile(r"\n\s*\n")
@@ -47,9 +50,10 @@ def pontes() -> dict[str, list[str]]:
 
 
 def ponte(motivo: HandoffReason, detalhe: dict[str, str] | None = None) -> list[str]:
-    """Balões da ponte do motivo; na visita, com dia, horário e local preenchidos."""
+    """Balões da ponte do motivo; na visita, com dia, horário e local, e no
+    sem_horario, com a preferência do lead."""
     baloes = pontes()[motivo.value]
-    if motivo.value not in _CAMPOS_POR_MOTIVO:
+    if motivo.value not in CAMPOS_POR_MOTIVO:
         return list(baloes)
     return [balao.format(**(detalhe or {})) for balao in baloes]
 
@@ -78,7 +82,7 @@ def _validar_bloco(motivo: str, corpo: str) -> list[str]:
         raise RuntimeError(f"{ARQUIVO_PONTES.name}: ponte vazia: {motivo}")
     if len(baloes) > MAX_BALOES_PONTE:
         raise RuntimeError(f"{ARQUIVO_PONTES.name}: mais de {MAX_BALOES_PONTE} balões: {motivo}")
-    esperados = _CAMPOS_POR_MOTIVO.get(motivo, frozenset())
+    esperados = CAMPOS_POR_MOTIVO.get(motivo, frozenset())
     try:
         campos = {nome for b in baloes for _, nome, _, _ in string.Formatter().parse(b) if nome is not None}
     except ValueError:
@@ -87,7 +91,7 @@ def _validar_bloco(motivo: str, corpo: str) -> list[str]:
         raise RuntimeError(
             f"{ARQUIVO_PONTES.name}: {motivo} usa {sorted(campos)}, esperado {sorted(esperados)}"
         )
-    preenchidos = [b.format(**_VISITA_DE_EXEMPLO) for b in baloes] if esperados else baloes
+    preenchidos = [b.format(**_EXEMPLOS) for b in baloes] if esperados else baloes
     for balao in preenchidos:
         verificacao = check_outbound(balao)
         if not verificacao.allowed:

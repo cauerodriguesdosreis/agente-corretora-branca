@@ -1,7 +1,8 @@
 """Alerta para a Corretora Branca a cada passagem de conversa (ADR 0005).
 
 O lead recebe a ponte; a corretora recebe aqui, no WhatsApp dela, o número
-do lead, o motivo e, na visita, dia, horário e local, para assumir sem ter
+do lead, o motivo e, na visita, dia, horário e local (no sem_horario, a
+preferência do lead), para assumir sem ter
 que ler a conversa inteira.
 
 Variáveis de ambiente, opcionais, em E.164 (validadas na subida):
@@ -33,7 +34,7 @@ MOTIVOS = {
     "visita_escolhida": "escolheu a visita, falta confirmar",
     "insistiu_em_valor": "insistiu em saber valores",
     "irritado": "ficou irritado com o atendimento",
-    "sem_horario": "nenhum horário do plantão serviu",
+    "sem_horario": "nenhum horário oferecido serviu; combine o horário com o cliente",
 }
 
 EnviarDe = Callable[..., Awaitable[str]]
@@ -64,8 +65,10 @@ def texto_do_alerta(telefone: str, motivo: str, detalhe: dict[str, str] | None =
         f"Lead: {telefone} (https://wa.me/{telefone.lstrip('+')})",
         f"Motivo: {MOTIVOS.get(motivo, motivo)}",
     ]
-    if detalhe:
+    if detalhe and "local" in detalhe:
         linhas.append(f"Visita: {detalhe['dia']}, às {detalhe['horario']}, no plantão de {detalhe['local']}")
+    elif detalhe and "preferencia" in detalhe:
+        linhas.append(f"Prefere: {detalhe['preferencia']}")
     return "\n".join(linhas)
 
 

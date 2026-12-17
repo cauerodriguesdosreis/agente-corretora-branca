@@ -25,6 +25,12 @@ def test_ponte_da_visita_preenche_dia_horario_e_local():
     ]
 
 
+def test_ponte_do_sem_horario_preenche_a_preferencia():
+    assert ponte(HandoffReason.NO_TIME_FITS, {"preferencia": "sábado de manhã"}) == [
+        "Sem problema! Anotei aqui: sábado de manhã. A Corretora Branca vê a agenda e combina com você por aqui 😊"
+    ]
+
+
 def test_ponte_migrada_do_codigo():
     assert ponte(HandoffReason.SPECIAL_CASE) == [
         "Esse caso quem olha é a própria Corretora Branca, porque cada situação é diferente. Já vou avisar ela 😊"
@@ -50,6 +56,8 @@ def test_arquivo_de_verdade_passa_na_validacao():
         ("irritado", "Anotei {dia}", "esperado"),
         ("visita_escolhida", "Anotei {dia}, às {horario}", "esperado"),
         ("visita_escolhida", "Anotei {dia, às {horario} em {local}", "chave sem par"),
+        ("sem_horario", "Sem problema! Vou ver um horário", "esperado"),
+        ("sem_horario", "Anotei {preferencia} às {horario}", "esperado"),
         ("human_request", "A parcela fica em 800 por mês", "installment_amount"),
     ],
 )

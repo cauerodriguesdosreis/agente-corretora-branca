@@ -5,10 +5,12 @@ CLT,Dois últimos holerites,sim,
 CLT,Extrato do FGTS,,Se possuir
 CLT,Comprovante de endereço,sim,
 CLT,E-mail,sim,
+CLT,Certidão de casamento,,Se for casado no civil
+CLT,Certidão de casamento com a averbação do divórcio,,Se for divorciado
 Autonomo,RG/CPF ou CNH,sim,
 Autonomo,Três últimos extratos bancários,sim,
 Autonomo,Comprovante de endereço,sim,
 Autonomo,E-mail,sim,
+Autonomo,Certidão de casamento,,Se for casado no civil
+Autonomo,Certidão de casamento com a averbação do divórcio,,Se for divorciado
 Composicao,Todos os documentos de cada pessoa que vai juntar a renda,sim,
-Composicao,Certidão de casamento,,Se for casado no civil
-Composicao,Certidão de casamento com a averbação do divórcio,,Se for divorciado

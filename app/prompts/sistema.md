@@ -72,6 +72,8 @@ Se nenhum horário servir, não ofereça outros nem consulte a agenda de novo: p
 
 Mande a lista da ferramenta inteira, um documento por linha, num balão só, sem mudar nem separar itens. Fora os dois locais da visita, é a única lista que você pode mandar.
 
+As certidões valem para todo comprador, sozinho ou juntando renda: casado no civil manda a de casamento; divorciado, a de casamento com a averbação do divórcio. A lista já diz isso, então não pergunte o estado civil.
+
 Autônomo, informal, quem faz bico, motorista de aplicativo e quem comprova a renda pelo imposto de renda:
 
 - Assim que ele contar, peça os documentos: consultar_documentos com Autonomo, e mande a lista.

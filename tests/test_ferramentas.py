@@ -134,6 +134,13 @@ def test_regiao_sem_lancamento_ativo_nao_aparece(pasta_dados):
 # --- consultar_documentos ---------------------------------------------------
 
 
+# Valem para todo comprador, e não só para quem junta renda.
+CERTIDOES = [
+    "Certidão de casamento, se for casado no civil",
+    "Certidão de casamento com a averbação do divórcio, se for divorciado",
+]
+
+
 def test_documentos_clt_em_texto_pronto_na_ordem_da_planilha():
     assert consultar_documentos("CLT") == {
         "tipo_renda": "CLT",
@@ -143,7 +150,7 @@ def test_documentos_clt_em_texto_pronto_na_ordem_da_planilha():
             "Dois últimos holerites\n"
             "Extrato do FGTS, se possuir\n"
             "Comprovante de endereço\n"
-            "E-mail"
+            "E-mail\n" + "\n".join(CERTIDOES)
         ),
     }
 
@@ -156,14 +163,11 @@ def test_documentos_autonomo_aceita_acento():
         "Três últimos extratos bancários",
         "Comprovante de endereço",
         "E-mail",
+        *CERTIDOES,
     ]
 
 
-COMPOSICAO = [
-    "Todos os documentos de cada pessoa que vai juntar a renda",
-    "Certidão de casamento, se for casado no civil",
-    "Certidão de casamento com a averbação do divórcio, se for divorciado",
-]
+COMPOSICAO = ["Todos os documentos de cada pessoa que vai juntar a renda"]
 
 
 @pytest.mark.parametrize("tipo", ferramentas.TIPOS_RENDA)

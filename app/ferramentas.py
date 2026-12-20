@@ -211,9 +211,9 @@ def consultar_documentos(tipo_renda: str, composicao_renda: str | None = None) -
 
     Um documento por linha, na ordem da planilha: a IA mandava a lista
     resumida, reordenada ou com itens juntos. Observação vai na mesma linha
-    ("Extrato do FGTS, se possuir"). Com composicao_renda composta, a mesma
-    lista termina com o que muda para quem junta renda: os documentos são de
-    cada pessoa, e as certidões de casado e de divorciado.
+    ("Extrato do FGTS, se possuir"). As certidões de casado e de divorciado
+    valem para todo comprador. Com composicao_renda composta, a mesma lista
+    termina avisando que os documentos são de cada pessoa.
     """
     bruto = _texto_opcional("tipo_renda", tipo_renda)
     tipo = next((t for t in TIPOS_RENDA if bruto and _normalizar(t) == _normalizar(bruto)), None)
@@ -534,7 +534,7 @@ FERRAMENTAS: list[dict[str, Any]] = [
                     "composicao_renda": {
                         "type": "string",
                         "enum": list(COMPOSICOES_RENDA),
-                        "description": "composta se ele vai juntar renda com mais alguém: a lista vem com as certidões.",
+                        "description": "composta se ele vai juntar renda com mais alguém: a lista avisa que os documentos são de cada pessoa.",
                     },
                 },
                 "required": ["tipo_renda"],

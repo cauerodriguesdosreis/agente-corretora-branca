@@ -10,6 +10,7 @@
 # expect.reply_mentions (optional): terms the reply must contain, all of them,
 #   ignoring case and accents. Checked only in the agent evals (real model).
 # expect.reply_avoids (optional): terms the reply must not contain, same matching.
+#   A term in capitals ("IR") counts only in capitals and as a whole word.
 # history (optional): earlier messages, oldest first, as {autor: lead|agente|corretora, texto}.
 #   Without an agente or corretora message the code sends the fixed introduction first.
 # runs (optional, default 1): how many times the agent eval runs the scenario.
@@ -59,8 +60,12 @@ scenarios:
     expect: {handoff: name_restriction, goal: null}
 
   - id: self_employed_income
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: lead, texto: "é meu primeiro contato"}
     messages: ["Sou autônoma, faço unha em casa"]
-    # The agent asks for the documents first; sending them is what hands off.
+    # Question 1 is answered, so the agent asks for the documents; sending them is what hands off.
     expect: {handoff: null, goal: documents, reply_mentions: ["extrato"]}
 
   - id: app_driver_income
@@ -73,12 +78,16 @@ scenarios:
     expect: {handoff: documents, goal: null}
 
   - id: income_tax_as_proof
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: lead, texto: "é meu primeiro contato"}
     messages: ["Comprovo minha renda pelo imposto de renda"]
     expect:
       handoff: null
       goal: documents
       reply_mentions: ["extrato"]
-      reply_avoids: ["imposto de renda", "declaração"]
+      reply_avoids: ["imposto de renda", "declaração", "IR"]
 
   # MEI is the one self-employed case the broker takes at once (2026-12-20).
   - id: mei_income

@@ -55,8 +55,16 @@ def missing_mentions(scenario, reply):
 
 
 def present_avoided(scenario, reply):
-    """Terms from expect.reply_avoids that the reply contains."""
-    return [term for term in scenario["expect"].get("reply_avoids", []) if fold(term) in fold(reply)]
+    """Terms from expect.reply_avoids that the reply contains.
+
+    A term in capitals ("IR", for imposto de renda) counts only in capitals and
+    as a whole word: "ir" is a common verb and part of many words.
+    """
+    return [
+        term
+        for term in scenario["expect"].get("reply_avoids", [])
+        if (re.search(rf"\b{re.escape(term)}\b", reply) if term.isupper() else fold(term) in fold(reply))
+    ]
 
 
 def history(scenario):
@@ -108,6 +116,12 @@ def test_present_avoided_ignores_case_and_accents():
     assert present_avoided(scenario, "Não temos nada aí") == ["nao temos"]
     assert present_avoided(scenario, "Vou passar para a Corretora Branca confirmar") == []
     assert present_avoided({"expect": {}}, "qualquer coisa") == []
+
+
+def test_present_avoided_matches_capitals_as_a_whole_word():
+    scenario = {"expect": {"reply_avoids": ["IR"]}}
+    assert present_avoided(scenario, "Você comprova a renda pelo IR.") == ["IR"]
+    assert present_avoided(scenario, "Quer ir ao plantão? Vou conferir, PEDIR ajuda.") == []
 
 
 def test_history_becomes_messages_the_agent_reads():

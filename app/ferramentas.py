@@ -1,7 +1,7 @@
-"""Ferramentas que a IA pode chamar: consultas às planilhas da corretora (app/dados/),
+"""Ferramentas que a IA pode chamar: consultas às planilhas da corretora (app/fonte_dados.py),
 o pedido de passagem para a corretora e a ficha do lead (registrar_lead).
 
-Funções puras, sem rede nem banco: leem os CSVs carregados na subida e
+Sem banco: leem os dados já validados, das planilhas ou dos CSVs, e
 devolvem só o que pode chegar ao lead. A IA não inventa região, documento
 nem horário; pergunta aqui.
 
@@ -11,48 +11,16 @@ agente: nunca levanta exceção. Nome desconhecido ou argumento inválido vira
 derrubar o atendimento.
 """
 
-import csv
 import json
 import re
 import unicodedata
 from datetime import date, datetime, timedelta
-from functools import cache
-from pathlib import Path
 from typing import Any
 
+from app.fonte_dados import DIAS_SEMANA, LINHAS_DA_COMPOSICAO, TIPOS_RENDA, Dados, carregar_dados, separar_locais
 from app.guardrails import SAO_PAULO
 
-PASTA_DADOS = Path(__file__).with_name("dados")
-
-COLUNAS = {
-    "regioes.csv": (
-        "regiao",
-        "zona_sp",
-        "dormitorios_disponiveis",
-        "lancamento_ativo",
-        "observacao_interna",
-        "varanda",
-        "vaga_de_garagem",
-        "referencia_publica",
-    ),
-    "documentos.csv": ("tipo_renda", "documento", "obrigatorio", "observacao"),
-    "agenda_plantao.csv": (
-        "dia_semana",
-        "horario_manha",
-        "horario_tarde",
-        "horario_noite",
-        "local_plantao",
-        "ativo",
-    ),
-    "enderecos_plantao.csv": ("local", "endereco"),
-}
-
-TIPOS_RENDA = ("CLT", "Autonomo")
-# Linhas de documentos.csv que entram no fim da lista quando o lead junta
-# renda. Não é um tipo de renda: a IA não pode pedir só elas.
-LINHAS_DA_COMPOSICAO = "Composicao"
 COMPOSICOES_RENDA = ("individual", "composta")
-DIAS_SEMANA = ("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo")
 # Como o lead fala o dia; mesma ordem de DIAS_SEMANA e de date.weekday().
 NOMES_DIAS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
 PERIODOS = ("manha", "tarde", "noite")
@@ -98,35 +66,6 @@ def _normalizar(texto: str) -> str:
 def _chave_de_busca(texto: str) -> str:
     palavras = re.sub(r"[^a-z0-9]+", " ", _normalizar(texto)).split()
     return " ".join(p for p in palavras if p not in _PALAVRAS_VAZIAS)
-
-
-def _ler_csv(nome: str) -> list[dict[str, str]]:
-    caminho = PASTA_DADOS / nome
-    with caminho.open(encoding="utf-8", newline="") as arquivo:
-        leitor = csv.DictReader(arquivo)
-        faltando = [c for c in COLUNAS[nome] if c not in (leitor.fieldnames or ())]
-        if faltando:
-            raise RuntimeError(f"{nome} sem a(s) coluna(s): {', '.join(faltando)}")
-        linhas = [{c: (v or "").strip() for c, v in linha.items() if c} for linha in leitor]
-    if not linhas:
-        raise RuntimeError(f"{nome} está vazio")
-    return linhas
-
-
-@cache
-def carregar_dados() -> dict[str, list[dict[str, str]]]:
-    """Lê e valida os CSVs uma vez.
-
-    O main.py chama na subida: arquivo ausente, vazio, sem coluna ou plantão
-    sem endereço derruba o servidor, em vez de o agente responder "vou
-    confirmar" para tudo.
-    """
-    dados = {nome: _ler_csv(nome) for nome in COLUNAS}
-    com_endereco = {linha["local"] for linha in dados["enderecos_plantao.csv"] if linha["endereco"]}
-    da_agenda = {local for linha in dados["agenda_plantao.csv"] for local in _locais(linha["local_plantao"])}
-    if da_agenda - com_endereco:
-        raise RuntimeError(f"enderecos_plantao.csv sem endereço de: {', '.join(sorted(da_agenda - com_endereco))}")
-    return dados
 
 
 def _sim(valor: str) -> bool:
@@ -255,7 +194,9 @@ def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> d
         raise ValueError(f"periodo deve ser um de: {', '.join(PERIODOS)}")
     indice_dia = _indice_do_dia(_texto_opcional("dia_semana", dia_semana))
 
-    agenda = {linha["dia_semana"]: linha for linha in carregar_dados()["agenda_plantao.csv"]}
+    # Uma leitura só: agenda e endereços têm que ser da mesma versão.
+    dados = carregar_dados()
+    agenda = {linha["dia_semana"]: linha for linha in dados["agenda_plantao.csv"]}
     amanha = agora().astimezone(SAO_PAULO).date() + timedelta(days=1)
     for desloc in range(_DIAS_DE_BUSCA):
         dia = amanha + timedelta(days=desloc)
@@ -268,7 +209,7 @@ def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> d
             "encontrou": True,
             "dia": f"{NOMES_DIAS[dia.weekday()]}, {dia:%d/%m}",
             "horarios": list(HORARIOS_POR_PERIODO[chave_periodo]),
-            "locais": _com_endereco(_locais(linha["local_plantao"])),
+            "locais": _com_endereco(separar_locais(linha["local_plantao"]), dados),
         }
     return {"encontrou": False, "motivo": "sem plantão nesse dia e período; só combinando com a Corretora Branca"}
 
@@ -296,13 +237,8 @@ def _tem_plantao(dia: date, linha: dict[str, str] | None, periodo: str) -> bool:
     return bool(janela) and _SO_COMBINANDO not in _normalizar(janela)
 
 
-def _locais(texto: str) -> list[str]:
-    """ "Guarapiranga, Guido Caloi e Interlagos" -> ["Guarapiranga", "Guido Caloi", "Interlagos"]."""
-    return [p.strip() for p in re.split(r",|\s+e\s+", texto) if p.strip()]
-
-
-def _com_endereco(locais: list[str]) -> list[dict[str, str]]:
-    enderecos = {linha["local"]: linha["endereco"] for linha in carregar_dados()["enderecos_plantao.csv"]}
+def _com_endereco(locais: list[str], dados: Dados) -> list[dict[str, str]]:
+    enderecos = {linha["local"]: linha["endereco"] for linha in dados["enderecos_plantao.csv"]}
     return [{"local": local, "endereco": enderecos[local]} for local in locais]
 
 
@@ -387,7 +323,7 @@ def _preferencia(valor: Any) -> str:
 def _todos_os_locais() -> list[str]:
     locais: list[str] = []
     for linha in carregar_dados()["agenda_plantao.csv"]:
-        locais.extend(l for l in _locais(linha["local_plantao"]) if l not in locais)
+        locais.extend(l for l in separar_locais(linha["local_plantao"]) if l not in locais)
     return locais
 
 

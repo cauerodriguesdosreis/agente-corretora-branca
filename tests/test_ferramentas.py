@@ -6,7 +6,7 @@ from datetime import datetime
 
 import pytest
 
-from app import ferramentas
+from app import ferramentas, fonte_dados
 from app.ferramentas import (
     FERRAMENTAS,
     consultar_documentos,
@@ -25,12 +25,12 @@ from app.guardrails import SAO_PAULO, check_outbound
 @pytest.fixture
 def pasta_dados(tmp_path, monkeypatch):
     """Cópia dos CSVs numa pasta temporária, para os testes de validação mexerem nela."""
-    for nome in ferramentas.COLUNAS:
-        shutil.copy(ferramentas.PASTA_DADOS / nome, tmp_path / nome)
-    monkeypatch.setattr(ferramentas, "PASTA_DADOS", tmp_path)
-    ferramentas.carregar_dados.cache_clear()
+    for nome in fonte_dados.COLUNAS:
+        shutil.copy(fonte_dados.PASTA_DADOS / nome, tmp_path / nome)
+    monkeypatch.setattr(fonte_dados, "PASTA_DADOS", tmp_path)
+    fonte_dados.limpar_cache()
     yield tmp_path
-    ferramentas.carregar_dados.cache_clear()
+    fonte_dados.limpar_cache()
 
 
 # --- consultar_regioes ------------------------------------------------------
@@ -318,7 +318,7 @@ def test_plantao_sem_endereco_derruba_a_subida(pasta_dados):
     linhas = [l for l in arquivo.read_text(encoding="utf-8").splitlines() if not l.startswith("Interlagos")]
     arquivo.write_text("\n".join(linhas) + "\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="sem endereço de: Interlagos"):
-        ferramentas.carregar_dados()
+        fonte_dados.carregar_dados()
 
 
 def test_dia_inativo_nao_e_oferecido(pasta_dados, relogio):
@@ -340,7 +340,7 @@ def _hora(texto):
 @pytest.mark.parametrize("periodo", ferramentas.PERIODOS)
 def test_horarios_cabem_na_janela_da_planilha(periodo):
     coluna = {"manha": "horario_manha", "tarde": "horario_tarde", "noite": "horario_noite"}[periodo]
-    for linha in ferramentas.carregar_dados()["agenda_plantao.csv"]:
+    for linha in fonte_dados.carregar_dados()["agenda_plantao.csv"]:
         janela = linha[coluna]
         if "às" not in janela:
             continue  # "Apenas combinando": a ferramenta não oferece
@@ -510,7 +510,7 @@ def test_dados_do_lead_so_com_resultado_valido():
 
 
 def test_listas_do_registrar_lead_batem_com_o_schema_sql():
-    schema = (ferramentas.PASTA_DADOS.parent.parent / "db" / "schema.sql").read_text(encoding="utf-8")
+    schema = (fonte_dados.PASTA_DADOS.parent.parent / "db" / "schema.sql").read_text(encoding="utf-8")
     for opcoes in (ferramentas.ESTAGIOS, ferramentas.COMPOSICOES_RENDA, ferramentas.VINCULOS):
         assert ", ".join(f"'{o}'" for o in opcoes) in schema
     assert f"renda_bruta <= {ferramentas.MAX_RENDA_BRUTA}" in schema
@@ -537,23 +537,23 @@ def test_schemas_batem_com_as_funcoes():
 def test_csv_ausente_derruba_a_subida(pasta_dados):
     (pasta_dados / "documentos.csv").unlink()
     with pytest.raises(FileNotFoundError):
-        ferramentas.carregar_dados()
+        fonte_dados.carregar_dados()
 
 
 def test_csv_so_com_cabecalho_derruba_a_subida(pasta_dados):
     arquivo = pasta_dados / "regioes.csv"
     arquivo.write_text(arquivo.read_text(encoding="utf-8").splitlines()[0] + "\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="regioes.csv está vazio"):
-        ferramentas.carregar_dados()
+        fonte_dados.carregar_dados()
 
 
 def test_csv_vazio_derruba_a_subida(pasta_dados):
     (pasta_dados / "agenda_plantao.csv").write_text("", encoding="utf-8")
     with pytest.raises(RuntimeError, match="agenda_plantao.csv"):
-        ferramentas.carregar_dados()
+        fonte_dados.carregar_dados()
 
 
 def test_csv_sem_coluna_derruba_a_subida(pasta_dados):
     (pasta_dados / "documentos.csv").write_text("tipo_renda,documento\nCLT,RG\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="obrigatorio"):
-        ferramentas.carregar_dados()
+        fonte_dados.carregar_dados()

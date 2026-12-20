@@ -5,7 +5,7 @@ from app.saude import router as saude_router
 from app.repositorio import url_do_banco
 from app.elegibilidade import ler_configuracao
 from app.prompts import pontes, prompt_do_sistema
-from app import alerta, ferramentas, llm, metricas, ycloud
+from app import alerta, fonte_dados, llm, metricas, planilhas, ycloud
 
 
 @asynccontextmanager
@@ -23,8 +23,13 @@ async def lifespan(app: FastAPI):
     # Pontes também: motivo sem ponte ou texto que quebra as travas derruba a
     # subida, em vez de a passagem mandar algo errado ou nada.
     pontes()
-    # Planilhas das ferramentas também: sem elas a IA só diria "vou confirmar".
-    ferramentas.carregar_dados()
+    # PLANILHAS_ATIVAS inválida, ou true sem uma credencial válida, derruba a
+    # subida: a corretora mudaria a planilha e o agente não veria.
+    planilhas.ler_configuracao()
+    # CSVs sempre, porque são a reserva: sem eles a IA só diria "vou confirmar".
+    fonte_dados.carregar_csvs()
+    # Primeira leitura das planilhas. Google fora do ar não derruba: ficam os CSVs.
+    fonte_dados.carregar_dados()
     # Sem IA ou sem como enviar, o agente gravaria mensagens que nunca
     # responde: melhor o deploy falhar e a versão anterior continuar no ar.
     llm.ler_configuracao()

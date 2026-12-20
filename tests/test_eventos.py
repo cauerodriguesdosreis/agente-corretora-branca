@@ -43,6 +43,22 @@ def test_imagem_do_lead_usa_a_legenda_como_texto(exemplo):
     assert msg.texto == "Go for a walk."
 
 
+@pytest.mark.parametrize("tipo, mime", [("image", "image/jpeg"), ("document", "application/pdf")])
+def test_arquivo_do_lead_nao_e_guardado(exemplo, tipo, mime):
+    # LGPD: o lead manda RG e extrato bancário. Só o tipo e a legenda entram;
+    # link, id e nome do arquivo ficam de fora, e ninguém consegue baixá-lo.
+    evento = exemplo("inbound_imagem")
+    dados = evento["whatsappInboundMessage"]
+    arquivo = {**dados.pop("image"), "mime_type": mime, "filename": "extrato-maria.pdf", "caption": "meu extrato"}
+    dados.update({"type": tipo, tipo: arquivo})
+
+    msg = ler_evento(evento)
+
+    assert (msg.tipo, msg.texto) == (tipo, "meu extrato")
+    for campo in ("link", "id", "sha256", "filename"):
+        assert arquivo[campo] not in repr(msg)
+
+
 def test_eco_de_texto_da_corretora(exemplo):
     msg = ler_evento(exemplo("eco_texto"))
 

@@ -61,11 +61,12 @@ scenarios:
 
   - id: self_employed_income
     history:
-      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento. Sou autônoma, faço unha em casa"}
       - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
       - {autor: lead, texto: "é meu primeiro contato"}
-    messages: ["Sou autônoma, faço unha em casa"]
-    # Question 1 is answered, so the agent asks for the documents; sending them is what hands off.
+      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+    messages: ["só no meu nome"]
+    # Only question 4 is skipped: with question 3 answered, the agent sends the documents; sending them is what hands off.
     expect: {handoff: null, goal: documents, reply_mentions: ["extrato"]}
 
   - id: app_driver_income
@@ -79,10 +80,11 @@ scenarios:
 
   - id: income_tax_as_proof
     history:
-      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento. Comprovo minha renda pelo imposto de renda"}
       - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
       - {autor: lead, texto: "é meu primeiro contato"}
-    messages: ["Comprovo minha renda pelo imposto de renda"]
+      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+    messages: ["só no meu nome"]
     expect:
       handoff: null
       goal: documents

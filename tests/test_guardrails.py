@@ -187,7 +187,7 @@ def test_agent_keeps_the_conversation(message):
     [
         "Sou autônomo, trabalho por conta",
         "Trabalho sem registro",
-        "Tenho MEI faz dois anos",
+        "Tenho um negócio próprio sem MEI",
         "Trabalho por conta própria",
         "Sou uber",
         "Sou motorista de aplicativo",
@@ -202,6 +202,61 @@ def test_agent_keeps_the_conversation(message):
 def test_self_employed_stays_with_the_agent(message):
     # The agent asks for the documents; sending them is what hands off.
     assert check_inbound(message) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Sou MEI",
+        "sou mei, consigo financiar?",
+        "Tenho MEI faz dois anos",
+        "Tenho CNPJ",
+        "Tenho um CNPJ no meu nome",
+        "Tenho um negócio próprio com CNPJ",
+        "Sou microempreendedora individual",
+        "Sou micro empreendedor",
+        "Meu marido é MEI",
+        "Vocês aceitam MEI?",
+        "Sou autônomo, tenho MEI",
+        "MEI",
+        # The negation is about something else.
+        "Não, sou MEI",
+        "Não sou registrado, sou MEI",
+        "Trabalho sem carteira, tenho CNPJ",
+    ],
+)
+def test_mei_hands_off(message):
+    assert check_inbound(message) is HandoffReason.MEI
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Não sou MEI",
+        "Não tenho MEI",
+        "Não tenho CNPJ",
+        "Não sou mais MEI",
+        "Não tenho MEI nem CNPJ",
+        "Não tenho CNPJ ou MEI",
+        "Nunca fui MEI",
+        "Sou autônomo, mas não sou MEI",
+        "Sou autônoma sem CNPJ",
+        "Não sou microempreendedor individual",
+        # Not about the client's income.
+        "Qual o CNPJ de vocês?",
+        "Vocês têm CNPJ?",
+        "Tô mei perdida nisso",
+        "Posso ir mei dia?",
+        "Ganho um salário e meio",
+    ],
+)
+def test_no_mei_stays_with_the_agent(message):
+    assert check_inbound(message) is None
+
+
+def test_denied_mei_does_not_hide_another_reason():
+    assert check_inbound("Não sou MEI, sou aposentado") is HandoffReason.SPECIAL_CASE
+    assert check_inbound("Sou MEI e tô com nome sujo") is HandoffReason.NAME_RESTRICTION
 
 
 def test_self_employed_sending_documents_hands_off():

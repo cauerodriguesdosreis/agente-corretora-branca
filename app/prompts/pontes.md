@@ -20,6 +20,10 @@ Obrigado por me contar! Cada situação dessas é diferente, então quem olha é
 
 Esse caso quem olha é a própria Corretora Branca, porque cada situação é diferente. Já vou avisar ela 😊
 
+# mei
+
+Obrigado por me contar! Pra quem é MEI ou tem CNPJ, cada caso é diferente, então quem olha é a própria Corretora Branca. Já vou avisar ela, e ela continua com você por aqui 😊
+
 # documents
 
 Maravilha! Dos documentos quem cuida é a Corretora Branca. Já vou avisar ela, e ela continua com você por aqui 😊

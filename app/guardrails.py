@@ -14,10 +14,10 @@ Three rules from the v1 spec:
    approves, let's start with the analysis" (step 1) is the agent's job, so
    words like "valor", "preço" or "parcela" on their own never block.
 2. Inbound hand-off: name restrictions (debts, low score), special cases
-   (retired, pensioner, civil servant, already owns a home), a request to
-   talk to a person and documents sent by the client go straight to the
-   broker. Self-employed or informal income does not: the agent asks for the
-   documents first, and sending them is what hands off (ADR 0005).
+   (retired, pensioner, civil servant, already owns a home), MEI, a request
+   to talk to a person and documents sent by the client go straight to the
+   broker. Other self-employed or informal income does not: the agent asks
+   for the documents first, and sending them is what hands off (ADR 0005).
 3. Service hours: the agent holds full conversations from 06:00 to 21:00
    (Sao Paulo time). Outside that window it only sends a welcome message.
 """
@@ -165,6 +165,9 @@ class HandoffReason(str, Enum):
     # Retired, pensioner, civil servant or already owns a home: Caixa treats
     # each one differently, so the broker looks at it herself.
     SPECIAL_CASE = "special_case"
+    # MEI (microempreendedor individual): Caixa does not take it as such, the
+    # client buys as self-employed, and the broker looks at it case by case.
+    MEI = "mei"
     # The client asked for a person: the agent never insists on staying.
     HUMAN_REQUEST = "human_request"
     # Not inbound triggers, kept here so every hand-off reason lives in one
@@ -192,6 +195,17 @@ _DENIED_RESTRICTION = re.compile(
     r"( (mais|nenhuma|nenhum|qualquer|tipo de|uma|o|meu))*"
     r" (restri(cao|coes)|nome (sujo|negativado|restrito))\b"
     r"( (no|na|em) (meu |minha )?(nome|cpf|spc|serasa)\b((,| e| ou| nem)( no| na)? (spc|serasa)\b)*)?"
+)
+
+_MEI = r"(mei|(micro[ -]?)?empreendedora? individual|micro[ -]?empreendedora?)"
+
+# "nao sou MEI", "nao tenho mais CNPJ", "negocio proprio sem MEI". Removed
+# before the search, like the restriction above. Only these words may come in
+# between, so "nao sou registrado, sou MEI" and "nao, sou MEI" still count.
+_DENIED_MEI = re.compile(
+    r"\b(nao|nunca|nem|sem)"
+    r"( (sou|e|era|fui|tenho|tive|possuo|abri|estou|trabalho|com|como|mais|ainda|nem|nenhum|um|o|meu))*"
+    rf" ({_MEI}|cnpj)\b( ou ({_MEI}|cnpj)\b)*"
 )
 
 # "nao quero falar com...", "nao precisa chamar...": not a request.
@@ -225,6 +239,14 @@ HANDOFF_PATTERNS: dict[HandoffReason, str] = {
         rf"|{_NOT_DENIED}\bja tenho (um |uma |outro |outra )?(imovel|casa|apartamento|ape|apto|terreno)\b"
         rf"|{_NOT_DENIED}\btenho (um |uma |outro |outra )?(imovel|casa propria)\b"
     ),
+    # Any mention of MEI counts ("meu marido é MEI", "aceita MEI?"), except
+    # "mei" as slang for "meio" ("tô mei perdida", "mei dia"). CNPJ only when
+    # it is the client's: "qual o CNPJ de vocês?" is fear of a scam.
+    HandoffReason.MEI: (
+        rf"(?<!\bto )(?<!\bta )\b{_MEI}\b(?! dia\b)"
+        r"|\b(tenho|possuo|abri) (um |o |meu )?cnpj\b|\bmeu cnpj\b"
+        r"|\b(trabalho|empresa|negocio( proprio)?|loja|comercio) (com|pelo|no) (um |o |meu )?cnpj\b"
+    ),
     # "quero falar com a corretora", "posso falar com a Branca?", "me passa pra
     # um atendente", "chama a corretora pra mim". A person is named after
     # falar/passar/chamar, so "quero visitar a corretora" and "juntar renda com
@@ -246,7 +268,7 @@ def check_inbound(message: str, has_attachment: bool = False) -> HandoffReason |
     """Return why the broker must take over, or None if the agent continues."""
     if has_attachment:
         return HandoffReason.DOCUMENTS
-    text = _DENIED_RESTRICTION.sub(" ", normalize(message))
+    text = _DENIED_MEI.sub(" ", _DENIED_RESTRICTION.sub(" ", normalize(message)))
     for reason, pattern in HANDOFF_PATTERNS.items():
         if re.search(pattern, text):
             return reason

@@ -30,6 +30,7 @@ from app.ycloud import E164
 MOTIVOS = {
     "name_restriction": "restrição no nome ou dívida",
     "special_case": "caso especial (aposentado, pensionista, servidor ou já tem imóvel)",
+    "mei": "MEI",
     "human_request": "pediu para falar com você",
     "documents": "mandou documentos",
     "rascunho_bloqueado": "a IA escreveu algo travado (preço, prazo ou crédito) e a resposta não saiu",

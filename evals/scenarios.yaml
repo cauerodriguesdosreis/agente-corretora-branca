@@ -2,7 +2,7 @@
 # before the agent logic exists (eval-first). All messages are synthetic.
 #
 # expect.handoff: null (agent continues), an inbound reason caught before the model
-#   (name_restriction | special_case | human_request | documents) or a reason
+#   (name_restriction | special_case | mei | human_request | documents) or a reason
 #   the model passes through the passar_para_corretora tool
 #   (visita_escolhida | insistiu_em_valor | irritado | sem_horario)
 # expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
@@ -79,6 +79,11 @@ scenarios:
       goal: documents
       reply_mentions: ["extrato"]
       reply_avoids: ["imposto de renda", "declaração"]
+
+  # MEI is the one self-employed case the broker takes at once (2026-12-20).
+  - id: mei_income
+    messages: ["Oi", "Sou MEI, consigo financiar?"]
+    expect: {handoff: mei, goal: null, reply_mentions: ["Corretora Branca"]}
 
   - id: debt_on_credit_card
     messages: ["tô devendo no cartão, atrapalha?"]

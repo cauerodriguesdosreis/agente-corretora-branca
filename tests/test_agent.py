@@ -144,6 +144,7 @@ def test_limite_do_historico_vem_de_llm_max_history_messages(monkeypatch):
     [
         (["Oi", "Tenho nome sujo"], HandoffReason.NAME_RESTRICTION),
         (["Segue meu RG"], HandoffReason.DOCUMENTS),
+        (["Oi", "Sou MEI"], HandoffReason.MEI),
         (["Oi", "Quero falar com a corretora"], HandoffReason.HUMAN_REQUEST),
     ],
 )

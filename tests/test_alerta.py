@@ -2,7 +2,7 @@
 
 import pytest
 
-from app.alerta import alertar_corretora, ler_configuracao, texto_do_alerta
+from app.alerta import alertar_corretora, ler_configuracao, motivo_do_alerta, texto_do_alerta
 
 LEAD = "+5511999998888"
 EMPRESA = "+5511900001111"
@@ -166,3 +166,7 @@ async def test_remetente_igual_ao_destinatario_nao_envia(capsys):
     log = capsys.readouterr().out
     assert "remetente igual ao destinatário, nada enviado" in log
     assert EMPRESA not in log and LEAD not in log
+
+
+def test_alerta_de_mei_diz_mei():
+    assert motivo_do_alerta("mei") == "MEI"

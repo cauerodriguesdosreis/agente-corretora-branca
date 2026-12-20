@@ -27,8 +27,8 @@ So the agent's job is narrower and safer:
 | Greeting and qualification | A price, discount, down payment or installment with a number |
 | Price questions, answered with step 1: the amount depends on the credit analysis | Credit promises or estimates, delivery dates |
 | Regions with available projects (from the broker's spreadsheets) | Floor plans and sizes |
-| Document checklist by income profile | CRM integration (Leadfy), planned for later |
-| Visit scheduling at the sales stands | Post-sale (handled by the builder) |
+| Document checklist by income profile, including joint income with anyone and marriage or divorce certificates | CRM integration (Leadfy), planned for later |
+| Visit scheduling at the sales stands, with their addresses | Post-sale (handled by the builder) |
 | Hand-off to the broker | Leads outside WhatsApp; personal chats, past clients and open negotiations on the main number |
 
 Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only sends a welcome message. In the morning, the first webhook event from 06:00 on makes it answer whoever wrote at night, once a day ([ADR 0007](docs/adr/0007-kill-switch-by-whatsapp-command.md)).
@@ -37,8 +37,8 @@ Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only s
 
 | Trigger | The client gets | The broker gets |
 | --- | --- | --- |
-| Client mentions a name restriction (SPC, Serasa, debts, a CPF problem, a low score) | A bridge message: the broker handles this personally | An alert, right away |
-| Client is self-employed or has informal income (app driver, odd jobs, cleaner, freelancer, own business) | A bridge message: the broker handles this personally | An alert, right away |
+| Client mentions a name restriction (SPC, Serasa, debts, a CPF problem, a low score); denying one ("não tenho restrição") does not count | A bridge message: the broker handles this personally | An alert, right away |
+| Client is self-employed, has informal income (app driver, odd jobs, cleaner, freelancer, own business) or proves income with a tax return | The agent asks for the documents: ID, the last three bank statements, proof of address and e-mail. It never asks for the tax return nor comments on it | Nothing yet: the alert goes out when the documents arrive |
 | Special case: retired, pensioner, civil servant or already owns a home | A bridge message: each case is different, so the broker looks at it herself | An alert, right away |
 | Client asks to talk to the broker or a person | A bridge message: the broker continues the conversation | An alert, right away |
 | Client sends documents | A bridge message: received, passed to the broker | An alert, right away |
@@ -115,7 +115,7 @@ Baselines are the broker's own estimates, taken before the pilot.
 - **Webhook tests** ([`tests/test_webhook.py`](tests/test_webhook.py)): the YCloud signature check (valid, wrong secret, changed body, expired timestamp, malformed header) and the `/webhook/ycloud` route.
 - **Eligibility tests** ([`tests/test_elegibilidade.py`](tests/test_elegibilidade.py), plus route tests in the webhook file): test mode blocks numbers outside the list, production accepts ad leads and refuses numbers with no ad and no conversation, an echo never creates a lead, history events are ignored, and the log never holds message text or a full number.
 - **Database tests** ([`tests/test_repositorio.py`](tests/test_repositorio.py)): the same rules against a real PostgreSQL: duplicate events, the broker's reply pausing the agent, and nothing saved for a message that is not eligible.
-- **Scenario evals** ([`evals/scenarios.yaml`](evals/scenarios.yaml)): 12 conversations written from the spec before the agent logic. They check today that the scenarios agree with the guardrails; once `app/agent.py` exists, the same file grades the agent's replies.
+- **Scenario evals** ([`evals/scenarios.yaml`](evals/scenarios.yaml)): conversations first written from the spec, before the agent logic, and extended with field tests. Every run checks that the scenarios agree with the guardrails; with `LLM_API_KEY` set, the same file grades the last reply of the real agent.
 - **CI:** every push and pull request runs all of them on GitHub Actions, with a PostgreSQL service for the database tests.
 
 ## Run locally
@@ -166,4 +166,4 @@ Rollout plan ([ADR 0006](docs/adr/0006-main-number-via-coexistence.md)):
 
 ## Privacy
 
-No real client data lives in this repository; every conversation in the tests and evals is synthetic. On the broker's main number, a message from anyone who is not a listed number, an ad lead or an existing conversation is never stored: the eligibility lock drops it before the database, and the log keeps only a masked number. The business name appears with the broker's permission.
+No real client data lives in this repository; every conversation in the tests and evals is synthetic. On the broker's main number, a message from anyone who is not a listed number, an ad lead or an existing conversation is never stored: the eligibility lock drops it before the database, and the log keeps only a masked number. Documents the leads send (ID, payslips, bank statements) are never downloaded: the service keeps only the message type and caption, and the file stays in WhatsApp for the broker. The business name appears with the broker's permission.

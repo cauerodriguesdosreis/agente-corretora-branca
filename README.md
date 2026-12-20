@@ -85,7 +85,7 @@ flowchart LR
 - **Alerts:** every hand-off sends the broker the lead's number, the reason and, for a visit, the day, time and stand ([`app/alerta.py`](app/alerta.py)). `ALERTA_NUMERO` receives them and `ALERTA_REMETENTE` sends them (default `WHATSAPP_NUMERO_EMPRESA`). A free-text WhatsApp message only arrives if the receiving number wrote to the sender in the last 24 hours.
 - **Service:** Python and FastAPI, deployed on Render.
 - **Model:** LLM with tool calling through any provider with an OpenAI-compatible Chat Completions API, set by environment variables.
-- **Source of truth:** the broker's own spreadsheets in Google Drive. She never has to learn a new tool.
+- **Source of truth:** the broker's own spreadsheets in Google Drive. She never has to learn a new tool. With `PLANILHAS_ATIVAS=true` the agent reads regions, documents, the stand schedule and addresses from them through a read-only service account, cached for 10 minutes; if Google fails or a sheet comes back invalid, it keeps the last good version, or the CSVs in `app/dados/` ([ADR 0008](docs/adr/0008-google-sheets-as-data-source.md)).
 
 ## Success metrics
 
@@ -109,6 +109,7 @@ Baselines are the broker's own estimates, taken before the pilot.
 | [0005](docs/adr/0005-hand-off-with-bridge-message.md) | Hand-off: alert the broker and send a bridge message, never silence |
 | [0006](docs/adr/0006-main-number-via-coexistence.md) | Main number with Coexistence, behind an eligibility lock; the new chip receives alerts |
 | [0007](docs/adr/0007-kill-switch-by-whatsapp-command.md) | Kill switch by WhatsApp command, stored in the database |
+| [0008](docs/adr/0008-google-sheets-as-data-source.md) | The broker's Google Sheets as the data source, with a cache and the CSVs as reserve |
 
 ## Quality: tests and evals
 
@@ -118,6 +119,7 @@ Baselines are the broker's own estimates, taken before the pilot.
 - **Privacy tests** ([`tests/test_privacidade.py`](tests/test_privacidade.py), plus cases in the event, agent, webhook and database files): the three CPF formats are removed, a phone number with area code stays, and the CPF reaches neither the database, the model nor the log.
 - **Database tests** ([`tests/test_repositorio.py`](tests/test_repositorio.py)): the same rules against a real PostgreSQL: duplicate events, the broker's reply pausing the agent, and nothing saved for a message that is not eligible.
 - **Scenario evals** ([`evals/scenarios.yaml`](evals/scenarios.yaml)): conversations first written from the spec, before the agent logic, and extended with field tests. Every run checks that the scenarios agree with the guardrails; with `LLM_API_KEY` set, the same file grades the last reply of the real agent.
+- **Spreadsheet tests** ([`tests/test_planilhas.py`](tests/test_planilhas.py)): without network. A valid sheet, an extra column, a missing column, a value outside a list, a stand without an address, Google down with and without a cache, the 10-minute cache, and startup with `PLANILHAS_ATIVAS` off and with a bad key.
 - **CI:** every push and pull request runs all of them on GitHub Actions, with a PostgreSQL service for the database tests.
 
 ## Run locally
@@ -141,7 +143,7 @@ The server needs `YCLOUD_WEBHOOK_SECRET`, `DATABASE_URL`, `LLM_BASE_URL` (the Op
 | `observacao` | listed numbers, ad leads, existing conversations | listed numbers |
 | `producao` | listed numbers, ad leads, existing conversations | everyone saved |
 
-`ALERTA_NUMERO` and `ALERTA_REMETENTE` (optional, E.164) set the hand-off alert; without `ALERTA_NUMERO`, or with both equal, no alert is sent and the log says so. `LLM_MAX_HISTORY_MESSAGES` (default 30) caps how many earlier messages go to the model; the system prompt always goes. `LLM_REASONING_EFFORT` (optional, such as `medium`) is sent as `reasoning_effort` for models that reason before answering; their reasoning counts against the 500-token output cap. `LLM_PRICE_INPUT_PER_MILLION` and `LLM_PRICE_OUTPUT_PER_MILLION` (optional, both or neither) price the tokens for the estimated cost; without them the cost stays empty. See `.env.example`. A missing or invalid value stops the server from starting. The agent evals in `tests/test_evals.py` call the real model and run only when `LLM_API_KEY` is set. `scripts/smoke_llm.py` checks the provider and tool calling without touching the database or WhatsApp. Create the tables with `python scripts/criar_tabelas.py`.
+`ALERTA_NUMERO` and `ALERTA_REMETENTE` (optional, E.164) set the hand-off alert; without `ALERTA_NUMERO`, or with both equal, no alert is sent and the log says so. `LLM_MAX_HISTORY_MESSAGES` (default 30) caps how many earlier messages go to the model; the system prompt always goes. `LLM_REASONING_EFFORT` (optional, such as `medium`) is sent as `reasoning_effort` for models that reason before answering; their reasoning counts against the 500-token output cap. `LLM_PRICE_INPUT_PER_MILLION` and `LLM_PRICE_OUTPUT_PER_MILLION` (optional, both or neither) price the tokens for the estimated cost; without them the cost stays empty. `PLANILHAS_ATIVAS` (default `false`) switches the data source to the broker's spreadsheets; with `true`, `GOOGLE_SERVICE_ACCOUNT_JSON` (the service account's whole JSON key) is required, and `PLANILHA_REGIOES_ID`, `PLANILHA_PLANTAO_ID` and `PLANILHA_DOCUMENTOS_ID` override the default spreadsheet IDs. `python scripts/comparar_planilhas.py` shows what differs between the sheets and the CSVs before switching on. See `.env.example`. A missing or invalid value stops the server from starting. The agent evals in `tests/test_evals.py` call the real model and run only when `LLM_API_KEY` is set. `scripts/smoke_llm.py` checks the provider and tool calling without touching the database or WhatsApp. Create the tables with `python scripts/criar_tabelas.py`.
 
 ## Roadmap
 

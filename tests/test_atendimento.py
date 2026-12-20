@@ -1,7 +1,7 @@
 """Fluxo do atendimento em background, com banco, IA, envio e relógio falsos."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -14,14 +14,16 @@ from app.atendimento import (
     com_desculpa,
     inicio_fora_do_horario,
     processar,
+    falta_retomada_da_manha,
     retomar,
+    retomar_de_manha,
     separar_novas,
 )
 from app.controle import Pendente
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, HandoffReason
 from app.prompts import ponte
-from app.repositorio import Registro, Situacao
+from app.repositorio import Manha, Registro, Situacao
 
 LEAD = "+5511999998888"
 NUMERO_MASCARADO = "+55119****8888"
@@ -63,6 +65,9 @@ class BancoFalso:
         self.falhar_na_ficha = False
         self.turnos: list[dict] = []
         self.falhar_no_turno = False
+        # retomada da manhã: o dia marcado no controle_agente e as pendentes
+        self.manha: date | None = None
+        self.pendentes: tuple = ()
 
     def executar(self, funcao, *args):
         return getattr(self, funcao.__name__)(*args)
@@ -117,6 +122,14 @@ class BancoFalso:
             raise RuntimeError("banco fora do ar")
         self.fichas.append((telefone, campos, status, motivo_nutricao))
         return [*(campos or {}), *(["status", "motivo_nutricao"] if status else [])]
+
+    def marcar_retomada_da_manha(self, hoje):
+        if not self.ligado:
+            return Manha.DESLIGADO, ()
+        if self.manha is not None and self.manha >= hoje:
+            return Manha.JA_FEITA, ()
+        self.manha = hoje
+        return Manha.MARCADA, self.pendentes
 
     def agente_enviou_desde(self, telefone, texto, desde):
         return any(
@@ -1040,3 +1053,133 @@ def test_separar_novas_nao_conta_a_boas_vindas_como_resposta():
     assert separar_novas([antes, l1, bv], "w1") == ([antes, bv], [l1])
     # Escreveu de novo depois da boas-vindas: as duas são novas.
     assert separar_novas([antes, l1, bv, l2], "w3") == ([antes, bv], [l1, l2])
+
+
+# --- retomada da manhã (ADR 0007) -----------------------------------------------------
+
+SEIS_E_UM = datetime(2026, 12, 15, 6, 1, tzinfo=SAO_PAULO)
+HOJE = SEIS_E_UM.date()
+
+
+@pytest.fixture
+def manha(monkeypatch):
+    """Processo recém-acordado, em produção."""
+    monkeypatch.setattr(atendimento, "_manha_resolvida", None)
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    for variavel in ("NUMEROS_LIBERADOS", "ALERTA_REMETENTE", "WHATSAPP_NUMERO_EMPRESA"):
+        monkeypatch.delenv(variavel, raising=False)
+
+
+async def de_manha(envio, agora=SEIS_E_UM):
+    await retomar_de_manha(
+        agora.date(), agora=lambda: agora, espaco=0, espera=0, llm=IAFalsa("Maravilha!"), enviar=envio
+    )
+
+
+def escreveu(banco, quando, telefone=LEAD, boas_vindas=True) -> Pendente:
+    """Lead que escreveu em quando e, se boas_vindas, só recebeu a mensagem automática."""
+    banco.relogio = quando
+    mensagem = banco.gravar_do_lead("tem em Interlagos?", telefone=telefone)
+    if boas_vindas:
+        banco.registrar_envio(telefone, f"bv.{telefone}", BOAS_VINDAS)
+    pendente = Pendente(telefone, None, quando, quando, mensagem.wamid, 1, boas_vindas)
+    banco.pendentes += (pendente,)
+    return pendente
+
+
+def test_falta_retomada_so_no_horario_e_ate_resolver_o_dia(manha, monkeypatch):
+    assert falta_retomada_da_manha(SEIS_E_UM)
+    assert not falta_retomada_da_manha(SEIS_E_UM.replace(hour=5))
+    assert not falta_retomada_da_manha(SEIS_E_UM.replace(hour=21))
+
+    monkeypatch.setattr(atendimento, "_manha_resolvida", HOJE)
+    assert not falta_retomada_da_manha(SEIS_E_UM)
+    assert falta_retomada_da_manha(SEIS_E_UM + timedelta(days=1))
+
+
+async def test_de_manha_responde_quem_escreveu_a_noite_uma_vez(banco, envio, manha, capsys):
+    escreveu(banco, DE_NOITE)
+
+    await de_manha(envio)
+    await de_manha(envio)
+
+    # Recebeu a boas-vindas: sem desculpa e sem apresentação.
+    assert envio.enviados == [(LEAD, "Maravilha!")]
+    assert not falta_retomada_da_manha(SEIS_E_UM)
+    log = capsys.readouterr().out
+    assert log.count("Retomada da manhã: 1 conversa(s)") == 1
+    assert LEAD not in log
+
+
+async def test_de_manha_desligado_nao_responde_e_fica_para_o_ligar(banco, envio, manha, capsys):
+    escreveu(banco, DE_NOITE)
+    banco.ligado = False
+
+    await de_manha(envio)
+
+    assert envio.enviados == []
+    assert banco.manha is None
+    assert falta_retomada_da_manha(SEIS_E_UM)  # o próximo evento tenta de novo
+    assert "agente desligado, fica para o LIGAR AGENTE" in capsys.readouterr().out
+
+
+async def test_de_manha_ja_feita_por_outro_processo_ou_ligar(banco, envio, manha):
+    escreveu(banco, DE_NOITE)
+    banco.manha = HOJE
+
+    await de_manha(envio)
+
+    assert envio.enviados == []
+    assert not falta_retomada_da_manha(SEIS_E_UM)
+
+
+async def test_de_manha_so_quem_o_modo_deixa_responder(banco, envio, manha, monkeypatch):
+    monkeypatch.setenv("AGENTE_MODO", "observacao")
+    monkeypatch.setenv("NUMEROS_LIBERADOS", OUTRO)
+    escreveu(banco, DE_NOITE)
+    escreveu(banco, DE_NOITE, telefone=OUTRO)
+
+    await de_manha(envio)
+
+    assert envio.enviados == [(OUTRO, "Maravilha!")]
+
+
+async def test_de_manha_deixa_de_fora_quem_passou_de_23h(banco, envio, manha):
+    escreveu(banco, SEIS_E_UM - timedelta(hours=23))
+
+    await de_manha(envio)
+
+    assert envio.enviados == []
+
+
+async def test_de_manha_retoma_quem_escreveu_pouco_antes_das_6h(banco, envio, manha):
+    # 5h58: o processamento da própria mensagem só mandou a boas-vindas.
+    escreveu(banco, SEIS_E_UM.replace(hour=5, minute=58))
+
+    await de_manha(envio)
+
+    assert envio.enviados == [(LEAD, "Maravilha!")]
+
+
+@pytest.mark.parametrize("hora, minuto, segundo", [(6, 0, 30), (5, 59, 56)])
+async def test_de_manha_nao_toma_a_vez_de_quem_o_proprio_processamento_responde(
+    banco, envio, manha, hora, minuto, segundo
+):
+    # 5h59m56s mais a espera de 6 s já cai no horário.
+    escreveu(banco, SEIS_E_UM.replace(hour=hora, minute=minuto, second=segundo), boas_vindas=False)
+
+    await de_manha(envio)
+
+    assert envio.enviados == []
+
+
+async def test_falha_no_banco_de_manha_vai_para_o_log_e_tenta_de_novo(banco, envio, manha, monkeypatch, capsys):
+    def falhar(*_):
+        raise RuntimeError(f"banco fora do ar {LEAD}")
+
+    monkeypatch.setattr(repositorio, "executar", falhar)
+
+    await de_manha(envio)
+
+    assert falta_retomada_da_manha(SEIS_E_UM)
+    assert capsys.readouterr().out.strip() == "Falha na retomada da manhã: RuntimeError"

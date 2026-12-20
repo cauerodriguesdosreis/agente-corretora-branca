@@ -12,12 +12,12 @@ llm, enviar e alertar, e o relógio pelo parâmetro agora.
 import asyncio
 from dataclasses import replace
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from app import alerta, metricas, repositorio, ycloud
 from app.agent import APRESENTACAO, TIPOS_ANEXO, Turno, descrever, respond
-from app.elegibilidade import mascarar
-from app.controle import Pendente
+from app.elegibilidade import ler_configuracao, mascarar, pode_responder
+from app.controle import Pendente, dentro_da_janela, parados
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, SERVICE_END, HandoffReason, within_service_hours
 from app.llm import ClienteLLM, LimiteDoProvedor, ler_limite_historico
@@ -197,6 +197,58 @@ async def retomar(pendentes: Sequence[Pendente], *, espaco: float | None = None,
             recebida_em=pendente.ultima_em,
         )
         await processar(mensagem, retomada=True, desculpa=not pendente.boas_vindas, **parametros)
+
+
+# Dia em que a retomada da manhã já está resolvida (feita por este processo,
+# por outro evento ou por um LIGAR). Só evita ir ao banco a cada evento: quem
+# garante uma vez por dia é o UPDATE de repositorio.marcar_retomada_da_manha.
+_manha_resolvida: date | None = None
+
+
+def falta_retomada_da_manha(momento: datetime) -> bool:
+    """No horário de atendimento, e a retomada de hoje ainda não foi resolvida neste processo."""
+    return within_service_hours(momento) and _manha_resolvida != momento.astimezone(SAO_PAULO).date()
+
+
+async def retomar_de_manha(hoje: date, *, agora: Callable[[], datetime] | None = None, **parametros) -> None:
+    """Responde quem escreveu à noite, uma vez por dia, no primeiro evento depois das 6h.
+
+    Só com o agente ligado: desligado, o dia não é marcado e quem retoma é o
+    LIGAR AGENTE. Fica de fora quem o modo não deixa responder, quem passou
+    das 23 h e quem escreveu há menos de 5 min no horário (o processamento
+    da própria mensagem responde). A desculpa segue a regra do retomar.
+    """
+    global _manha_resolvida
+    try:
+        resultado, pendentes = await _banco(repositorio.marcar_retomada_da_manha, hoje)
+        if resultado is repositorio.Manha.DESLIGADO:
+            print("Retomada da manhã: agente desligado, fica para o LIGAR AGENTE")
+            return
+        _manha_resolvida = hoje
+        if resultado is repositorio.Manha.JA_FEITA:
+            return
+        momento = (agora or _agora)()
+        config = ler_configuracao()
+        retomar_agora = [
+            p
+            for p in pendentes
+            if pode_responder(p.telefone, config)
+            and dentro_da_janela(p, momento)
+            and not _respondida_pelo_proprio_processamento(p, momento)
+        ]
+        print(f"Retomada da manhã: {len(retomar_agora)} conversa(s)")
+    except Exception as erro:
+        print(f"Falha na retomada da manhã: {_resumo_do_erro(erro)}")
+        return
+    await retomar(retomar_agora, agora=agora, **parametros)
+
+
+def _respondida_pelo_proprio_processamento(pendente: Pendente, momento: datetime) -> bool:
+    # Escreveu há menos de 5 min e o processamento dela (depois da espera)
+    # caiu no horário: ela responde. Às 5h58 o processamento só mandou a
+    # boas-vindas, então essa conversa é retomada.
+    processada_em = pendente.ultima_em + timedelta(seconds=ESPERA_SEGUNDOS)
+    return not parados([pendente], momento) and within_service_hours(processada_em)
 
 
 def com_desculpa(baloes: Sequence[str]) -> list[str]:

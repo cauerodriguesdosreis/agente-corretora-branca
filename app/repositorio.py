@@ -6,7 +6,7 @@ quando a YCloud reenvia o mesmo evento ou manda dois ao mesmo tempo.
 
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 
 import psycopg
@@ -175,20 +175,24 @@ class Controle:
     mudou: bool = False
 
 
-def comandar(comando: Comando, telefone: str, wamid: str) -> Controle | None:
+def comandar(comando: Comando, telefone: str, wamid: str, hoje: date | None = None) -> Controle | None:
     """Abre uma conexão, aplica o comando e fecha. É o que o webhook chama."""
     with conectar() as conexao:
-        return aplicar_comando(conexao, comando, telefone, wamid)
+        return aplicar_comando(conexao, comando, telefone, wamid, hoje)
 
 
 def aplicar_comando(
-    conexao: psycopg.Connection, comando: Comando, telefone: str, wamid: str
+    conexao: psycopg.Connection, comando: Comando, telefone: str, wamid: str, hoje: date | None = None
 ) -> Controle | None:
     """Aplica PARAR, LIGAR ou STATUS e devolve o estado depois dele.
 
     None quando o wamid é o do último comando: a YCloud reenviou o evento, e
     nada muda nem é confirmado de novo. Comando que não muda nada (PARAR com
     o agente já desligado) mantém o "desde" e quem desligou.
+
+    hoje: o webhook passa o dia quando o comando chega no horário de
+    atendimento. LIGAR com ele marca a retomada da manhã como feita: o LIGAR
+    já retoma as mesmas conversas, e a da manhã responderia por cima.
     """
     with conexao.transaction():
         linha = _controle_travado(conexao)
@@ -220,11 +224,17 @@ def aplicar_comando(
                 agente_ligado = %(novo)s,
                 atualizado_em = CASE WHEN agente_ligado <> %(novo)s THEN now() ELSE atualizado_em END,
                 atualizado_por = CASE WHEN agente_ligado <> %(novo)s THEN %(telefone)s ELSE atualizado_por END,
-                ultimo_comando_wamid = %(wamid)s
+                ultimo_comando_wamid = %(wamid)s,
+                retomada_da_manha = COALESCE(%(manha)s, retomada_da_manha)
             WHERE id = 1
             RETURNING agente_ligado, atualizado_em
             """,
-            {"novo": novo, "telefone": telefone, "wamid": wamid},
+            {
+                "novo": novo,
+                "telefone": telefone,
+                "wamid": wamid,
+                "manha": hoje if comando is Comando.LIGAR else None,
+            },
         ).fetchone()
     return Controle(ligado=ligado, desde=desde, pendentes=pendentes, mudou=mudou)
 
@@ -235,6 +245,41 @@ def _controle_travado(conexao: psycopg.Connection):
         "SELECT agente_ligado, atualizado_em, ultimo_comando_wamid "
         "FROM controle_agente WHERE id = 1 FOR UPDATE"
     ).fetchone()
+
+
+class Manha(str, Enum):
+    """Resultado de marcar_retomada_da_manha."""
+
+    # Este evento marcou o dia: é ele que retoma.
+    MARCADA = "marcada"
+    # Outro evento (ou um LIGAR) já marcou hoje.
+    JA_FEITA = "ja_feita"
+    # Agente desligado: o dia não é marcado, e quem retoma é o LIGAR.
+    DESLIGADO = "desligado"
+
+
+def marcar_retomada_da_manha(conexao: psycopg.Connection, hoje: date) -> tuple[Manha, tuple[Pendente, ...]]:
+    """Marca a retomada da manhã de hoje, se ninguém marcou; devolve as pendentes se foi esta.
+
+    O UPDATE só passa uma vez por dia: um segundo evento ao mesmo tempo
+    espera o primeiro terminar, vê o dia já marcado e não muda nada.
+    """
+    with conexao.transaction():
+        marcada = conexao.execute(
+            """
+            UPDATE controle_agente SET retomada_da_manha = %(hoje)s
+            WHERE id = 1 AND agente_ligado
+              AND (retomada_da_manha IS NULL OR retomada_da_manha < %(hoje)s)
+            RETURNING 1
+            """,
+            {"hoje": hoje},
+        ).fetchone()
+        if marcada:
+            return Manha.MARCADA, tuple(conversas_sem_resposta(conexao))
+        linha = conexao.execute("SELECT agente_ligado FROM controle_agente WHERE id = 1").fetchone()
+    if linha is None or not linha[0]:
+        return Manha.DESLIGADO, ()
+    return Manha.JA_FEITA, ()
 
 
 def conversas_sem_resposta(conexao: psycopg.Connection) -> list[Pendente]:

@@ -167,3 +167,38 @@ def test_ligar_ja_ligado_lista_so_as_paradas_ha_mais_de_5_minutos():
     texto = confirmacao(Comando.LIGAR, True, DESDE, [na_espera, parada], AGORA, ja_ligado=True)
     assert texto.startswith("O agente já estava ligado ✅\n\nEle já vai responder quem ficou esperando (1 cliente):")
     assert "5511900000002" in texto and "5511900000001" not in texto
+
+
+# --- de noite, quem espera fica para as 6h (retomada da manhã) ---------------------
+
+NOITE = datetime(2026, 12, 18, 1, 0, tzinfo=timezone.utc)  # 22:00 de 17/12 em São Paulo
+
+
+def noturnos():
+    recente = pendente("+5511900000001", desde=NOITE - timedelta(minutes=30))
+    velho = pendente("+5511900000002", desde=NOITE - timedelta(hours=26))
+    return [velho, recente]
+
+
+def test_ligar_de_noite_promete_resposta_a_partir_das_6h():
+    texto = confirmacao(Comando.LIGAR, True, DESDE, noturnos(), NOITE)
+
+    manha, dela = texto.split("Passaram de 24h")
+    assert "Quem ficou esperando vai ser respondido a partir das 6h (1 cliente):" in manha
+    assert "já vai responder" not in texto
+    assert "5511900000001" in manha and "5511900000002" in dela
+
+
+def test_status_ligado_de_noite_separa_as_da_manha_das_que_ficam_com_ela():
+    texto = confirmacao(Comando.STATUS, True, DESDE, noturnos(), NOITE)
+
+    manha, dela = texto.split("Passaram de 24h")
+    assert manha.startswith("O agente está ligado.\n\nQuem ficou esperando vai ser respondido a partir das 6h (1 cliente):")
+    assert "Responda você" not in manha
+    assert "5511900000001" in manha and "5511900000002" in dela
+
+
+def test_status_desligado_de_noite_diz_que_a_resposta_sai_a_partir_das_6h():
+    texto = confirmacao(Comando.STATUS, False, DESDE, noturnos(), NOITE)
+
+    assert texto.endswith("Quando você mandar LIGAR AGENTE, ele responde a partir das 6h, quem escreveu nas últimas 24h.")

@@ -9,11 +9,13 @@ import hashlib
 import hmac
 import json
 import time
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import atendimento, repositorio
+from app import atendimento, repositorio, webhook
+from app.guardrails import SAO_PAULO
 from app.main import app
 from app.repositorio import Resultado
 from app.webhook import TOLERANCIA_SEGUNDOS, assinatura_valida
@@ -82,8 +84,27 @@ def agendados(monkeypatch):
     return lista
 
 
+# Relógio da rota: sem ele, a retomada da manhã e os textos do kill switch
+# mudariam conforme a hora em que os testes rodam.
+AGORA = datetime(2026, 12, 17, 10, 0, tzinfo=SAO_PAULO)
+
+
 @pytest.fixture
-def cliente(monkeypatch, agendados):
+def manhas(monkeypatch):
+    """Dias que o webhook mandou retomar (atendimento.retomar_de_manha trocado por um registro)."""
+    lista = []
+
+    async def registrar(hoje):
+        lista.append(hoje)
+
+    monkeypatch.setattr(atendimento, "_manha_resolvida", None)
+    monkeypatch.setattr(atendimento, "retomar_de_manha", registrar)
+    return lista
+
+
+@pytest.fixture
+def cliente(monkeypatch, agendados, manhas):
+    monkeypatch.setattr(webhook, "_agora", lambda: AGORA)
     monkeypatch.setenv("YCLOUD_WEBHOOK_SECRET", SEGREDO)
     # Começa sempre do padrão, mesmo se o terminal de quem roda tiver as variáveis.
     monkeypatch.delenv("AGENTE_MODO", raising=False)
@@ -390,7 +411,7 @@ def test_reacao_do_lead_e_gravada_sem_agendar_resposta(cliente, banco, agendados
 
 # --- kill switch (ADR 0007) ------------------------------------------------------
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, timedelta, timezone
 
 from app import ycloud
 from app.controle import Comando, Pendente
@@ -410,8 +431,10 @@ class ControleFalso:
         self.ultimo = None
         self.chamadas = []
         self.pendentes = ()
+        self.dias = []
 
-    def comandar(self, comando, telefone, wamid):
+    def comandar(self, comando, telefone, wamid, hoje=None):
+        self.dias.append(hoje)
         self.chamadas.append((comando, telefone, wamid))
         if wamid == self.ultimo:
             return None
@@ -503,7 +526,7 @@ def retomadas(monkeypatch):
 
 
 def _pendente(telefone, horas_atras):
-    quando = datetime.now(timezone.utc) - timedelta(hours=horas_atras)
+    quando = AGORA - timedelta(hours=horas_atras)
     return Pendente(telefone, "Maria", quando, quando, f"wamid.{telefone}", 1)
 
 
@@ -524,7 +547,7 @@ def test_ligar_lista_e_retoma_so_o_que_esta_na_janela_e_o_agente_responderia(
 
 
 def _pendente_ha(telefone, minutos_atras):
-    quando = datetime.now(timezone.utc) - timedelta(minutes=minutos_atras)
+    quando = AGORA - timedelta(minutes=minutos_atras)
     return Pendente(telefone, "Maria", quando, quando, f"wamid.{telefone}", 1)
 
 
@@ -647,3 +670,77 @@ def test_mensagem_de_numero_da_empresa_e_ignorada(cliente, banco, agendados, eve
 
     assert banco.chamadas == []
     assert agendados == []
+
+
+# --- retomada da manhã (ADR 0007) ------------------------------------------------
+
+
+def as_horas(monkeypatch, hora, minuto=0):
+    monkeypatch.setattr(webhook, "_agora", lambda: AGORA.replace(hour=hora, minute=minuto))
+
+
+@pytest.mark.parametrize("nome", ["inbound_anuncio", "eco_texto"])
+def test_qualquer_evento_assinado_no_horario_agenda_a_retomada(cliente, banco, manhas, evento, nome):
+    # Modo teste e número fora da lista: o evento é ignorado, mas acorda a retomada.
+    postar(cliente, evento(nome, OUTRO))
+
+    assert banco.chamadas == []
+    assert manhas == [date(2026, 12, 17)]
+
+
+def test_evento_de_tipo_ignorado_tambem_agenda_a_retomada(cliente, manhas):
+    postar(cliente, {"type": "whatsapp.message.updated"})
+
+    assert manhas == [date(2026, 12, 17)]
+
+
+@pytest.mark.parametrize("hora, minuto, agenda", [(5, 59, False), (6, 0, True), (20, 59, True), (21, 0, False)])
+def test_retomada_so_e_agendada_das_6h_as_21h(cliente, manhas, monkeypatch, hora, minuto, agenda):
+    as_horas(monkeypatch, hora, minuto)
+
+    postar(cliente, {"teste": True})
+
+    assert bool(manhas) is agenda
+
+
+def test_evento_sem_assinatura_nao_agenda_a_retomada(cliente, manhas):
+    assert cliente.post("/webhook/ycloud", content=CORPO).status_code == 401
+    assert manhas == []
+
+
+def test_dia_ja_resolvido_nao_agenda_de_novo_e_o_seguinte_sim(cliente, manhas, monkeypatch):
+    monkeypatch.setattr(atendimento, "_manha_resolvida", AGORA.date())
+    postar(cliente, {"teste": True})
+    assert manhas == []
+
+    monkeypatch.setattr(webhook, "_agora", lambda: AGORA + timedelta(days=1))
+    postar(cliente, {"teste": True})
+    assert manhas == [date(2026, 12, 18)]
+
+
+def test_resposta_ao_lead_vem_antes_da_retomada(cliente, banco, evento, monkeypatch):
+    # As tarefas rodam em fila: a retomada na frente atrasaria o lead em minutos.
+    ordem = []
+
+    async def processar(mensagem):
+        ordem.append("resposta")
+
+    async def retomar(hoje):
+        ordem.append("retomada")
+
+    monkeypatch.setattr(atendimento, "processar", processar)
+    monkeypatch.setattr(atendimento, "retomar_de_manha", retomar)
+    monkeypatch.setenv("NUMEROS_LIBERADOS", LEAD)
+
+    postar(cliente, evento("inbound_texto", LEAD))
+
+    assert ordem == ["resposta", "retomada"]
+
+
+def test_comando_leva_o_dia_so_no_horario(com_alerta, controle_falso, confirmacoes, evento, monkeypatch):
+    postar(com_alerta, evento("inbound_texto", ALERTA, texto="LIGAR AGENTE"))
+    as_horas(monkeypatch, 22)
+    postar(com_alerta, evento("inbound_texto", LEAD, texto="LIGAR AGENTE"))
+
+    # De noite o LIGAR só manda a boas-vindas: a retomada da manhã ainda é precisa.
+    assert controle_falso.dias == [date(2026, 12, 17), None]

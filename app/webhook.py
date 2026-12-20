@@ -12,7 +12,7 @@ from app import atendimento, controle, repositorio, ycloud
 from app.controle import Comando
 from app.elegibilidade import Configuracao, Decisao, decidir, ler_configuracao, mascarar, pode_responder
 from app.eventos import TIPO_REACAO, Mensagem, ler_evento
-from app.guardrails import SAO_PAULO
+from app.guardrails import SAO_PAULO, within_service_hours
 from app.repositorio import Resultado
 
 router = APIRouter()
@@ -51,6 +51,20 @@ async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTa
     if not assinatura_valida(request.headers.get("YCloud-Signature"), corpo_cru, segredo):
         raise HTTPException(status_code=401, detail="assinatura inválida")
 
+    resposta = await _tratar(corpo_cru, background_tasks)
+
+    # Qualquer evento assinado serve de despertador para a retomada da
+    # manhã (ADR 0007): no plano grátis não há relógio rodando sozinho. Por
+    # último, porque as tarefas rodam em fila: a retomada leva uns 20 s por
+    # conversa, e a resposta a este evento (ou a confirmação de um PARAR)
+    # não pode esperar por ela.
+    agora = _agora()
+    if atendimento.falta_retomada_da_manha(agora):
+        background_tasks.add_task(atendimento.retomar_de_manha, agora.date())
+    return resposta
+
+
+async def _tratar(corpo_cru: bytes, background_tasks: BackgroundTasks) -> Response:
     try:
         evento = json.loads(corpo_cru)
     except ValueError:
@@ -115,7 +129,10 @@ async def _comando(
     numero = mascarar(mensagem.telefone)
     # Erro no banco vira 500, como na gravação: a YCloud reenvia, e o wamid
     # guardado no controle impede que o reenvio aplique duas vezes.
-    estado = await asyncio.to_thread(repositorio.comandar, comando, mensagem.telefone, mensagem.wamid)
+    agora = _agora()
+    # No horário, LIGAR marca a retomada da manhã como feita: ele já retoma.
+    hoje = agora.date() if within_service_hours(agora) else None
+    estado = await asyncio.to_thread(repositorio.comandar, comando, mensagem.telefone, mensagem.wamid, hoje)
     if estado is None:
         print(f"Comando repetido, ignorado: {comando.value} {numero}")
         return Response(status_code=200)
@@ -123,7 +140,6 @@ async def _comando(
     # Só as conversas que o agente responderia: em teste e observacao, quem
     # não está liberado é da corretora desde sempre, e não "ficou sem resposta".
     pendentes = [p for p in estado.pendentes if pode_responder(p.telefone, config)]
-    agora = datetime.now(SAO_PAULO)
     # LIGAR que não mudou nada: o agente já estava ligado, e só as conversas
     # paradas há mais de 5 min são falha; as outras o atendimento já responde.
     ja_ligado = comando is Comando.LIGAR and not estado.mudou
@@ -148,6 +164,11 @@ async def _confirmar(mensagem: Mensagem, texto: str, comando: Comando) -> None:
         await ycloud.enviar_texto(mensagem.telefone, texto, remetente=mensagem.numero_empresa)
     except Exception as erro:
         print(f"Falha na confirmação do comando: {comando.value} {type(erro).__name__} {mascarar(mensagem.telefone)}")
+
+
+def _agora() -> datetime:
+    # Função, e não datetime.now direto: os testes trocam o relógio.
+    return datetime.now(SAO_PAULO)
 
 
 def _nao_elegivel(tipo_evento: str, mensagem: Mensagem) -> Response:

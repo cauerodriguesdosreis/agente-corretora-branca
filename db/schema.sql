@@ -90,6 +90,12 @@ CREATE TABLE IF NOT EXISTS controle_agente (
     ultimo_comando_wamid TEXT
 );
 
+-- Dia (São Paulo) da última retomada da manhã (ADR 0007): no primeiro evento
+-- depois das 6h, o agente responde quem escreveu à noite, uma vez por dia. Um
+-- UPDATE que só passa se o dia ainda não foi marcado impede que dois eventos
+-- simultâneos retomem duas vezes. LIGAR AGENTE no horário também marca.
+ALTER TABLE controle_agente ADD COLUMN IF NOT EXISTS retomada_da_manha DATE;
+
 -- Ligado na criação. ON CONFLICT DO NOTHING: rodar o script de novo nunca
 -- religa um agente que a corretora desligou. Sem esta linha, o agente conta
 -- como desligado (app/repositorio.py).

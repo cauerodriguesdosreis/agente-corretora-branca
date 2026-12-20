@@ -31,7 +31,7 @@ So the agent's job is narrower and safer:
 | Visit scheduling at the sales stands | Post-sale (handled by the builder) |
 | Hand-off to the broker | Leads outside WhatsApp; personal chats, past clients and open negotiations on the main number |
 
-Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only sends a welcome message and continues in the morning.
+Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only sends a welcome message. In the morning, the first webhook event from 06:00 on makes it answer whoever wrote at night, once a day ([ADR 0007](docs/adr/0007-kill-switch-by-whatsapp-command.md)).
 
 ## Guardrails and human-in-the-loop
 

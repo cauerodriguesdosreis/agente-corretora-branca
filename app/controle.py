@@ -19,7 +19,7 @@ from enum import Enum
 
 from app.eventos import Mensagem
 from app.elegibilidade import Configuracao, pode_comandar
-from app.guardrails import SAO_PAULO
+from app.guardrails import SAO_PAULO, within_service_hours
 
 
 class Comando(str, Enum):
@@ -127,8 +127,13 @@ def confirmacao(
       ja_ligado (o LIGAR não mudou nada): só as paradas há mais de 5 min.
     - STATUS: lista as que esperam resposta, desligado ou ligado (ligado, só
       as paradas há mais de 5 min, que são falha, e não a espera normal).
+
+    Das 21h às 6h, as que o agente ainda pode responder (até 23 h) ficam
+    para as 6h, pela retomada da manhã: nem "já vai responder" nem
+    "Responda você". As de mais de 23 h continuam com ela.
     """
     agora = agora or datetime.now(SAO_PAULO)
+    noite = not within_service_hours(agora)
     if comando is Comando.PARAR:
         return DESLIGADO
 
@@ -139,7 +144,7 @@ def confirmacao(
         ficam = [p for p in pendentes if not dentro_da_janela(p, agora)]
         partes = [JA_LIGADO if ja_ligado else LIGADO]
         if retoma:
-            partes += [f"Ele já vai responder quem ficou esperando ({_clientes(len(retoma))}):", _lista(retoma, agora)]
+            partes += [_aviso_de_retomada(len(retoma), noite), _lista(retoma, agora)]
         if ficam:
             partes += [
                 f"Passaram de 24h desde a última mensagem, e o WhatsApp não deixa o agente responder "
@@ -152,19 +157,39 @@ def confirmacao(
         sem_resposta = parados(pendentes, agora)
         if not sem_resposta:
             return "O agente está ligado."
-        return "\n\n".join(
-            [f"O agente está ligado, mas há conversa sem resposta ({_clientes(len(sem_resposta))}). Responda você:",
-             _lista(sem_resposta, agora)]
-        )
+        if not noite:
+            return "\n\n".join(
+                [f"O agente está ligado, mas há conversa sem resposta ({_clientes(len(sem_resposta))}). Responda você:",
+                 _lista(sem_resposta, agora)]
+            )
+        de_manha = [p for p in sem_resposta if dentro_da_janela(p, agora)]
+        ficam = [p for p in sem_resposta if not dentro_da_janela(p, agora)]
+        partes = ["O agente está ligado."]
+        if de_manha:
+            partes += [_aviso_de_retomada(len(de_manha), noite), _lista(de_manha, agora)]
+        if ficam:
+            partes += [
+                f"Passaram de 24h desde a última mensagem, e o WhatsApp não deixa o agente responder "
+                f"({_clientes(len(ficam))}). Responda você:",
+                _lista(ficam, agora),
+            ]
+        return "\n\n".join(partes)
 
     partes = [f"O agente está desligado desde {_quando(desde, agora)}."]
     if pendentes:
+        quando = "a partir das 6h, " if noite else ""
         partes += [
             f"Esperando resposta ({_clientes(len(pendentes))}):",
             _lista(pendentes, agora),
-            "Quando você mandar LIGAR AGENTE, ele responde quem escreveu nas últimas 24h.",
+            f"Quando você mandar LIGAR AGENTE, ele responde {quando}quem escreveu nas últimas 24h.",
         ]
     return "\n\n".join(partes)
+
+
+def _aviso_de_retomada(n: int, noite: bool) -> str:
+    if noite:
+        return f"Quem ficou esperando vai ser respondido a partir das 6h ({_clientes(n)}):"
+    return f"Ele já vai responder quem ficou esperando ({_clientes(n)}):"
 
 
 def _clientes(n: int) -> str:

@@ -7,7 +7,7 @@ aponte DATABASE_URL_TEST para o Neon.
 
 import os
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import psycopg.rows
 
@@ -18,6 +18,7 @@ from app.controle import Comando
 from app.eventos import ler_evento
 from app.repositorio import (
     AVISO_SEM_CONTROLE,
+    Manha,
     Registro,
     Resultado,
     Situacao,
@@ -26,6 +27,7 @@ from app.repositorio import (
     atualizar_lead,
     conectar,
     estado_da_conversa,
+    marcar_retomada_da_manha,
     nome_do_lead,
     passar_para_corretora,
     registrar_envio,
@@ -169,6 +171,8 @@ def postar(monkeypatch):
         pass
 
     monkeypatch.setattr(atendimento, "processar", nao_atender)
+    # Nem a retomada da manhã, que depende da hora em que o teste roda.
+    monkeypatch.setattr(atendimento, "falta_retomada_da_manha", lambda momento: False)
     cliente = TestClient(app)
 
     def enviar(evento):
@@ -700,3 +704,54 @@ def test_resposta_de_verdade_depois_da_boas_vindas_tira_da_lista(conexao, exempl
 
     assert aplicar_comando(conexao, Comando.STATUS, ALERTA, "w.status").pendentes == ()
     assert situacao(conexao, "+5511900000001").respondida is True
+
+
+# --- retomada da manhã (ADR 0007) ------------------------------------------------------
+
+HOJE = date(2026, 12, 17)
+
+
+def test_retomada_da_manha_marca_uma_vez_por_dia_e_devolve_as_pendentes(conexao, exemplo):
+    salvar_mensagem(conexao, replace(ler_evento(exemplo("inbound_texto")), telefone="+5511900000001", wamid="a1"))
+
+    resultado, pendentes = marcar_retomada_da_manha(conexao, HOJE)
+    assert (resultado, [p.ultima_wamid for p in pendentes]) == (Manha.MARCADA, ["a1"])
+    assert marcar_retomada_da_manha(conexao, HOJE) == (Manha.JA_FEITA, ())
+    # Um evento atrasado não volta o dia; o dia seguinte marca de novo.
+    assert marcar_retomada_da_manha(conexao, HOJE - timedelta(days=1)) == (Manha.JA_FEITA, ())
+    assert marcar_retomada_da_manha(conexao, HOJE + timedelta(days=1))[0] is Manha.MARCADA
+
+
+def test_duas_retomadas_ao_mesmo_tempo_so_uma_marca(conexao):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def marcar(_):
+        with conectar(URL) as outra:
+            return marcar_retomada_da_manha(outra, HOJE)[0]
+
+    with ThreadPoolExecutor(4) as fila:
+        resultados = list(fila.map(marcar, range(4)))
+
+    assert sorted(resultados) == sorted([Manha.MARCADA] + [Manha.JA_FEITA] * 3)
+
+
+def test_retomada_da_manha_desligada_nao_marca_o_dia(conexao):
+    aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1")
+    assert marcar_retomada_da_manha(conexao, HOJE) == (Manha.DESLIGADO, ())
+
+    aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w2")  # sem o dia: fora do horário
+    assert marcar_retomada_da_manha(conexao, HOJE)[0] is Manha.MARCADA
+
+
+def test_retomada_da_manha_sem_a_linha_conta_como_desligada(conexao):
+    conexao.execute("DELETE FROM controle_agente")
+    assert marcar_retomada_da_manha(conexao, HOJE) == (Manha.DESLIGADO, ())
+
+
+def test_ligar_no_horario_marca_a_manha_e_parar_e_status_nao(conexao):
+    aplicar_comando(conexao, Comando.PARAR, ALERTA, "w1", HOJE)
+    aplicar_comando(conexao, Comando.STATUS, ALERTA, "w2", HOJE)
+    assert conexao.execute("SELECT retomada_da_manha FROM controle_agente").fetchone() == (None,)
+
+    aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w3", HOJE)
+    assert marcar_retomada_da_manha(conexao, HOJE) == (Manha.JA_FEITA, ())

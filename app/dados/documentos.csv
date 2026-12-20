@@ -9,3 +9,6 @@ Autonomo,RG/CPF ou CNH,sim,
 Autonomo,Três últimos extratos bancários,sim,
 Autonomo,Comprovante de endereço,sim,
 Autonomo,E-mail,sim,
+Composicao,Todos os documentos de cada pessoa que vai juntar a renda,sim,
+Composicao,Certidão de casamento,,Se for casado no civil
+Composicao,Certidão de casamento com a averbação do divórcio,,Se for divorciado

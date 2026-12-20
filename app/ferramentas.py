@@ -47,6 +47,10 @@ COLUNAS = {
 }
 
 TIPOS_RENDA = ("CLT", "Autonomo")
+# Linhas de documentos.csv que entram no fim da lista quando o lead junta
+# renda. Não é um tipo de renda: a IA não pode pedir só elas.
+LINHAS_DA_COMPOSICAO = "Composicao"
+COMPOSICOES_RENDA = ("individual", "composta")
 DIAS_SEMANA = ("Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo")
 # Como o lead fala o dia; mesma ordem de DIAS_SEMANA e de date.weekday().
 NOMES_DIAS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
@@ -195,21 +199,28 @@ def _caracteristica(valor: str) -> str:
 # --- documentos ----------------------------------------------------------------
 
 
-def consultar_documentos(tipo_renda: str) -> dict[str, Any]:
+def consultar_documentos(tipo_renda: str, composicao_renda: str | None = None) -> dict[str, Any]:
     """Documentos para a análise de crédito, por tipo de renda, já como texto pronto.
 
     Um documento por linha, na ordem da planilha: a IA mandava a lista
     resumida, reordenada ou com itens juntos. Observação vai na mesma linha
-    ("Extrato do FGTS, se possuir").
+    ("Extrato do FGTS, se possuir"). Com composicao_renda composta, a mesma
+    lista termina com o que muda para quem junta renda: os documentos são de
+    cada pessoa, e as certidões de casado e de divorciado.
     """
     bruto = _texto_opcional("tipo_renda", tipo_renda)
     tipo = next((t for t in TIPOS_RENDA if bruto and _normalizar(t) == _normalizar(bruto)), None)
     if tipo is None:
         raise ValueError(f"tipo_renda deve ser um de: {', '.join(TIPOS_RENDA)}")
+    composicao = _normalizar(_texto_opcional("composicao_renda", composicao_renda) or COMPOSICOES_RENDA[0])
+    if composicao not in COMPOSICOES_RENDA:
+        raise ValueError(f"composicao_renda deve ser um de: {', '.join(COMPOSICOES_RENDA)}")
+    partes = (tipo, LINHAS_DA_COMPOSICAO) if composicao == "composta" else (tipo,)
     linhas = [
         _linha_de_documento(linha["documento"], linha["observacao"])
+        for parte in partes
         for linha in carregar_dados()["documentos.csv"]
-        if linha["tipo_renda"] == tipo
+        if linha["tipo_renda"] == parte
     ]
     return {"tipo_renda": tipo, "lista": "\n".join(linhas)}
 
@@ -381,7 +392,6 @@ REGISTRAR_LEAD = "registrar_lead"
 # Respostas dos passos 1, 3 e 4 do roteiro (app/prompts/sistema.md). Lista
 # fechada: a corretora filtra por elas, e texto livre viraria dez grafias.
 ESTAGIOS = ("primeiro_contato", "ja_visitou", "ja_fez_analise")
-COMPOSICOES_RENDA = ("individual", "composta")
 VINCULOS = ("clt", "autonomo", "informal", "aposentado", "servidor_publico")
 # Acima disso é engano de digitação (centavos sem vírgula, renda anual) e não
 # renda mensal de quem procura o Minha Casa Minha Vida.
@@ -504,7 +514,12 @@ FERRAMENTAS: list[dict[str, Any]] = [
                         "type": "string",
                         "enum": list(TIPOS_RENDA),
                         "description": "CLT (carteira assinada) ou Autonomo.",
-                    }
+                    },
+                    "composicao_renda": {
+                        "type": "string",
+                        "enum": list(COMPOSICOES_RENDA),
+                        "description": "composta se ele vai juntar renda com mais alguém: a lista vem com as certidões.",
+                    },
                 },
                 "required": ["tipo_renda"],
             },

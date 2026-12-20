@@ -19,7 +19,7 @@ from app.ferramentas import (
     pedido_de_passagem,
     registrar_lead,
 )
-from app.guardrails import SAO_PAULO
+from app.guardrails import SAO_PAULO, check_outbound
 
 
 @pytest.fixture
@@ -157,6 +157,31 @@ def test_documentos_autonomo_aceita_acento():
         "Comprovante de endereço",
         "E-mail",
     ]
+
+
+COMPOSICAO = [
+    "Todos os documentos de cada pessoa que vai juntar a renda",
+    "Certidão de casamento, se for casado no civil",
+    "Certidão de casamento com a averbação do divórcio, se for divorciado",
+]
+
+
+@pytest.mark.parametrize("tipo", ferramentas.TIPOS_RENDA)
+def test_documentos_de_quem_junta_renda_terminam_com_a_composicao(tipo):
+    sozinho = consultar_documentos(tipo)["lista"].splitlines()
+
+    assert consultar_documentos(tipo, "individual")["lista"].splitlines() == sozinho
+    assert consultar_documentos(tipo, "Composta")["lista"].splitlines() == [*sozinho, *COMPOSICAO]
+
+
+def test_documentos_com_composicao_passam_pelas_travas():
+    for tipo in ferramentas.TIPOS_RENDA:
+        assert check_outbound(consultar_documentos(tipo, "composta")["lista"]).allowed
+
+
+def test_composicao_invalida_ou_como_tipo_de_renda_vira_erro():
+    assert "erro" in json.loads(executar("consultar_documentos", '{"tipo_renda": "CLT", "composicao_renda": "amigo"}'))
+    assert "erro" in json.loads(executar("consultar_documentos", '{"tipo_renda": "Composicao"}'))
 
 
 def test_documentos_tipo_invalido_vira_erro():

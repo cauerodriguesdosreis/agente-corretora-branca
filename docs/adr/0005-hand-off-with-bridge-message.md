@@ -50,3 +50,10 @@ This corrects two points of the update above.
 - **The bridge does not say what Caixa accepts.** It only says that each case is different and that the broker looks at it: the reason above is for her, not a credit answer for the client.
 - **Certificates are for every buyer**, not only for joint income: the marriage certificate if married in a civil ceremony, and the one with the divorce annotation if divorced. They are now in the `CLT` and `Autonomo` lists; `composta` only adds that each person sends all of their own documents.
 - **ID and proof of address confirmed.** RG or CNH is accepted from everyone and proof of address is mandatory. `documentos.csv` already had both.
+
+## Update (2026-12-20, evening): the script order stays
+
+The first real-model evals failed because they expected the documents in the first reply. The broker's method is the reference, not the eval.
+
+- **Question 1 comes first.** The agent asks whether the client has already visited or had a credit analysis. Once that is answered, a client who already said how they earn (self-employed, informal, app driver, income tax as proof) is not asked again: the agent goes straight to the document list.
+- **Income tax is never mentioned**, not even to confirm what the client said. The eval also rejects "IR".

@@ -366,3 +366,21 @@ def test_baixar_sem_token_nao_chama_a_api():
     assert set(falhas.values()) == {"sem acesso ao Google: RefreshError"}
     assert http.pedidos == []
 
+
+# --- scripts/comparar_planilhas.py ------------------------------------------------
+
+
+def test_comparar_mostra_so_o_que_difere():
+    from scripts.comparar_planilhas import comparar
+
+    csv = fonte_dados.carregar_csvs()["documentos.csv"]
+    planilha = [dict(linha) for linha in csv]
+    planilha[1]["documento"] = "Carteira de Trabalho"
+    planilha.append({"tipo_renda": "CLT", "documento": "Novo", "obrigatorio": "", "observacao": ""})
+
+    assert comparar("documentos.csv", csv, csv) == []
+    assert comparar("documentos.csv", csv, planilha) == [
+        "documentos.csv: só no CSV, linha 3: CLT | Carteira de Trabalho Digital | sim | ",
+        "documentos.csv: só na planilha, linha 3: CLT | Carteira de Trabalho | sim | ",
+        "documentos.csv: só na planilha, linha 17: CLT | Novo |  | ",
+    ]

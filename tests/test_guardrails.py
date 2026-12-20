@@ -128,6 +128,42 @@ def test_hands_off_to_broker(message, reason):
     assert check_inbound(message) == reason
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Não tenho restrição",
+        "Não possuo restrição",
+        "Não tenho nome sujo",
+        "Não tenho nenhuma restrição",
+        "Não possuo nome sujo",
+        "Estou sem restrição",
+        "Nenhuma restrição",
+        "Não tenho dívida nem restrição",
+        "Não tenho nenhum tipo de restrição no nome",
+        "Não tenho restrição no SPC nem no Serasa",
+    ],
+)
+def test_denied_restriction_stays_with_the_agent(message):
+    assert check_inbound(message) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Possuo restrição",
+        "Possuo nome sujo",
+        "Tenho restrição no Serasa",
+        # Denies one thing and admits another.
+        "Não tenho restrição, mas tô devendo no cartão",
+        "Não tenho nome sujo, mas meu score é baixo",
+        "Não tenho nome limpo, possuo restrição",
+        "Não sei se tenho restrição",
+    ],
+)
+def test_admitted_restriction_still_hands_off(message):
+    assert check_inbound(message) is HandoffReason.NAME_RESTRICTION
+
+
 def test_attachment_always_hands_off():
     assert check_inbound("", has_attachment=True) == HandoffReason.DOCUMENTS
 

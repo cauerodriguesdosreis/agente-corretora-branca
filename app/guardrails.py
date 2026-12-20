@@ -182,6 +182,18 @@ class HandoffReason(str, Enum):
 # phrase because Python's re only takes fixed-width lookbehinds.
 _NOT_DENIED = r"(?<!\bnao )(?<!\bnao sou )(?<!\bnao to )(?<!\bnao estou )(?<!\bnem )(?<!\bnunca )"
 
+# "nao tenho nenhuma restricao no serasa", "sem restricao", "nao possuo nome
+# sujo": the client is denying it. Removed from the text before the search,
+# instead of a lookbehind, because the words in between vary and the place
+# ("no SPC nem no Serasa") is a trigger by itself. What is left still counts:
+# "nao tenho restricao, mas to devendo" hands off.
+_DENIED_RESTRICTION = re.compile(
+    r"\b(nao (tenho|possuo)|sem|nem|nenhuma)"
+    r"( (mais|nenhuma|nenhum|qualquer|tipo de|uma|o|meu))*"
+    r" (restri(cao|coes)|nome (sujo|negativado|restrito))\b"
+    r"( (no|na|em) (meu |minha )?(nome|cpf|spc|serasa)\b((,| e| ou| nem)( no| na)? (spc|serasa)\b)*)?"
+)
+
 # "nao quero falar com...", "nao precisa chamar...": not a request.
 _NOT_ASKED = _NOT_DENIED + r"(?<!\bnao quero )(?<!\bnao precisa )(?<!\bnao precisa me )"
 
@@ -248,7 +260,7 @@ def check_inbound(message: str, has_attachment: bool = False) -> HandoffReason |
     """Return why the broker must take over, or None if the agent continues."""
     if has_attachment:
         return HandoffReason.DOCUMENTS
-    text = normalize(message)
+    text = _DENIED_RESTRICTION.sub(" ", normalize(message))
     for reason, pattern in HANDOFF_PATTERNS.items():
         if re.search(pattern, text):
             return reason

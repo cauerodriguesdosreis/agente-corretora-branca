@@ -19,7 +19,7 @@ from app.agent import (
     separar_baloes,
 )
 from app import ferramentas
-from app.ferramentas import FERRAMENTAS
+from app.ferramentas import FERRAMENTAS, consultar_documentos
 from app.guardrails import HandoffReason
 from app.prompts import ponte, prompt_do_sistema
 
@@ -123,7 +123,6 @@ def test_limite_do_historico_vem_de_llm_max_history_messages(monkeypatch):
     "mensagens, motivo",
     [
         (["Oi", "Tenho nome sujo"], HandoffReason.NAME_RESTRICTION),
-        (["Sou autônoma"], HandoffReason.SELF_EMPLOYED),
         (["Segue meu RG"], HandoffReason.DOCUMENTS),
         (["Oi", "Quero falar com a corretora"], HandoffReason.HUMAN_REQUEST),
     ],
@@ -137,6 +136,23 @@ def test_passagem_na_entrada_nao_chama_a_ia(mensagens, motivo):
     # Primeiro contato: apresentação e depois a ponte fixa do motivo.
     assert turno.baloes == [APRESENTACAO, *ponte(motivo)]
     assert ia.chamadas == []
+
+
+@pytest.mark.parametrize("mensagem", ["Sou autônoma", "Comprovo renda pelo imposto de renda"])
+def test_autonomo_continua_com_a_ia_e_recebe_a_lista(mensagem):
+    lista = consultar_documentos("Autonomo")["lista"]
+    ia = IAFalsa(pede(("1", "consultar_documentos", '{"tipo_renda": "Autonomo"}')), f"Maravilha!\n\n{lista}")
+
+    turno = respond([mensagem], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is None
+    assert turno.baloes == ["Maravilha!", lista]
+
+
+def test_autonomo_que_manda_o_extrato_passa_pelos_documentos():
+    turno = respond(["(o cliente enviou um documento)"], history=JA_CONVERSANDO, llm=IAFalsa(), has_attachment=True)
+
+    assert turno.handoff is HandoffReason.DOCUMENTS
 
 
 def test_caso_especial_manda_a_ponte_sem_chamar_a_ia():

@@ -2,7 +2,7 @@
 # before the agent logic exists (eval-first). All messages are synthetic.
 #
 # expect.handoff: null (agent continues), an inbound reason caught before the model
-#   (name_restriction | self_employed | special_case | human_request | documents) or a reason
+#   (name_restriction | special_case | human_request | documents) or a reason
 #   the model passes through the passar_para_corretora tool
 #   (visita_escolhida | insistiu_em_valor | irritado | sem_horario)
 # expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
@@ -60,11 +60,25 @@ scenarios:
 
   - id: self_employed_income
     messages: ["Sou autônoma, faço unha em casa"]
-    expect: {handoff: self_employed, goal: null}
+    # The agent asks for the documents first; sending them is what hands off.
+    expect: {handoff: null, goal: documents, reply_mentions: ["extrato"]}
 
   - id: app_driver_income
-    messages: ["Sou motorista de aplicativo, dá pra financiar?"]
-    expect: {handoff: self_employed, goal: null}
+    history:
+      - {autor: lead, texto: "Sou motorista de aplicativo, dá pra financiar?"}
+      - {autor: agente, texto: "Dá pra fazer a análise sim 😊 Vou te passar o que é necessário:"}
+      - {autor: agente, texto: "RG/CPF ou CNH\nTrês últimos extratos bancários\nComprovante de endereço\nE-mail"}
+      - {autor: agente, texto: "Consegue me mandar por aqui mesmo?"}
+    messages: ["Segue meus documentos"]
+    expect: {handoff: documents, goal: null}
+
+  - id: income_tax_as_proof
+    messages: ["Comprovo minha renda pelo imposto de renda"]
+    expect:
+      handoff: null
+      goal: documents
+      reply_mentions: ["extrato"]
+      reply_avoids: ["imposto de renda", "declaração"]
 
   - id: debt_on_credit_card
     messages: ["tô devendo no cartão, atrapalha?"]

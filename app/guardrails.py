@@ -13,10 +13,11 @@ Three rules from the v1 spec:
    expectation. Answering a price question with "it depends on what Caixa
    approves, let's start with the analysis" (step 1) is the agent's job, so
    words like "valor", "preço" or "parcela" on their own never block.
-2. Inbound hand-off: name restrictions (debts, low score), self-employed or
-   informal income, special cases (retired, pensioner, civil servant,
-   already owns a home), a request to talk to a person and documents sent
-   by the client go straight to the broker.
+2. Inbound hand-off: name restrictions (debts, low score), special cases
+   (retired, pensioner, civil servant, already owns a home), a request to
+   talk to a person and documents sent by the client go straight to the
+   broker. Self-employed or informal income does not: the agent asks for the
+   documents first, and sending them is what hands off (ADR 0005).
 3. Service hours: the agent holds full conversations from 06:00 to 21:00
    (Sao Paulo time). Outside that window it only sends a welcome message.
 """
@@ -160,7 +161,6 @@ def check_outbound(reply: str) -> OutboundCheck:
 
 class HandoffReason(str, Enum):
     NAME_RESTRICTION = "name_restriction"
-    SELF_EMPLOYED = "self_employed"
     DOCUMENTS = "documents"
     # Retired, pensioner, civil servant or already owns a home: Caixa treats
     # each one differently, so the broker looks at it herself.
@@ -177,7 +177,7 @@ class HandoffReason(str, Enum):
     NO_TIME_FITS = "sem_horario"
 
 
-# "nao tenho divida", "nao sou autonomo", "nem aposentado": a negation right
+# "nao tenho divida", "nao sou aposentado", "nem pensionista": a negation right
 # before the trigger means the client is denying it. One lookbehind per
 # phrase because Python's re only takes fixed-width lookbehinds.
 _NOT_DENIED = r"(?<!\bnao )(?<!\bnao sou )(?<!\bnao to )(?<!\bnao estou )(?<!\bnem )(?<!\bnunca )"
@@ -215,20 +215,6 @@ HANDOFF_PATTERNS: dict[HandoffReason, str] = {
         # "meu cpf tá com problema", "meu score é baixo".
         r"|\bcpf\b[^.!?\n]{0,20}\b(problemas?|bloqueado|irregular|pendente|pendencias?|sujo|suspenso)\b"
         r"|\bscore\b[^.!?\n]{0,15}\b(baixo|baixissimo|ruim|pessimo|caiu|zerado)\b|\b(baixo|pouco) score\b"
-    ),
-    HandoffReason.SELF_EMPLOYED: (
-        rf"{_NOT_DENIED}\bautonom[oa]\b|\bmei\b|{_NOT_DENIED}\binformal\b|\bsem (registro|carteira)\b"
-        r"|\bpor conta propria\b|\btrabalho por conta\b"
-        # "faço uns bicos", "vivo de bico".
-        r"|\b(faco|fazendo|vivo de|uns|um) bicos?\b|\bbicos\b"
-        # "sou uber", "sou motorista de aplicativo", "rodo no 99".
-        r"|\bsou (motorista )?(de |do )?(uber|99|aplicativo|app)\b"
-        r"|\b(motorista|entregador|entregadora) (de|do|no|da) (aplicativo|app|uber|99|ifood)\b"
-        r"|\brodo (de|no|na|pelo|pela) (uber|99|aplicativo|app)\b"
-        rf"|{_NOT_DENIED}\b(diaristas?|freelas?|freelancers?|empresari[oa]|comerciante)\b"
-        # "tenho um negócio próprio", "tenho uma loja".
-        r"|\b(negocio|empresa|comercio|loja) propri[oa]\b"
-        rf"|{_NOT_DENIED}\btenho (um |uma |meu |minha |o meu |a minha )?(negocio|empresa|comercio|loja)\b"
     ),
     HandoffReason.SPECIAL_CASE: (
         rf"{_NOT_DENIED}\b(aposentad[oa]|pensionista|concursad[oa])s?\b"

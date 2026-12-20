@@ -97,16 +97,6 @@ def test_allows_normal_replies(reply):
     [
         ("Meu nome tá sujo, ainda consigo?", HandoffReason.NAME_RESTRICTION),
         ("Tenho uma restrição no Serasa", HandoffReason.NAME_RESTRICTION),
-        ("Sou autônomo, trabalho por conta", HandoffReason.SELF_EMPLOYED),
-        ("Trabalho sem registro", HandoffReason.SELF_EMPLOYED),
-        ("Tenho MEI faz dois anos", HandoffReason.SELF_EMPLOYED),
-        ("Trabalho por conta própria", HandoffReason.SELF_EMPLOYED),
-        ("Sou uber", HandoffReason.SELF_EMPLOYED),
-        ("Sou motorista de aplicativo", HandoffReason.SELF_EMPLOYED),
-        ("Faço uns bicos", HandoffReason.SELF_EMPLOYED),
-        ("Sou diarista", HandoffReason.SELF_EMPLOYED),
-        ("Sou freelancer", HandoffReason.SELF_EMPLOYED),
-        ("Tenho um negócio próprio", HandoffReason.SELF_EMPLOYED),
         ("Tenho uma pendência no banco", HandoffReason.NAME_RESTRICTION),
         ("Tô devendo no cartão", HandoffReason.NAME_RESTRICTION),
         ("Meu CPF tá com problema", HandoffReason.NAME_RESTRICTION),
@@ -190,6 +180,32 @@ def test_attachment_always_hands_off():
 )
 def test_agent_keeps_the_conversation(message):
     assert check_inbound(message) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Sou autônomo, trabalho por conta",
+        "Trabalho sem registro",
+        "Tenho MEI faz dois anos",
+        "Trabalho por conta própria",
+        "Sou uber",
+        "Sou motorista de aplicativo",
+        "Faço uns bicos",
+        "Sou diarista",
+        "Sou freelancer",
+        "Tenho um negócio próprio",
+        "Comprovo renda pelo imposto de renda",
+        "Declaro imposto de renda todo ano",
+    ],
+)
+def test_self_employed_stays_with_the_agent(message):
+    # The agent asks for the documents; sending them is what hands off.
+    assert check_inbound(message) is None
+
+
+def test_self_employed_sending_documents_hands_off():
+    assert check_inbound("Sou autônomo, segue meus extratos") is HandoffReason.DOCUMENTS
 
 
 # --- Rule 3: service hours (06:00 to 21:00, Sao Paulo) --------------------

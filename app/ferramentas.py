@@ -513,7 +513,10 @@ FERRAMENTAS: list[dict[str, Any]] = [
                     "tipo_renda": {
                         "type": "string",
                         "enum": list(TIPOS_RENDA),
-                        "description": "CLT (carteira assinada) ou Autonomo.",
+                        "description": (
+                            "CLT (carteira assinada) ou Autonomo (por conta própria, informal, bico, motorista "
+                            "de aplicativo, ou quem comprova a renda pelo imposto de renda)."
+                        ),
                     },
                     "composicao_renda": {
                         "type": "string",

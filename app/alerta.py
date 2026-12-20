@@ -29,7 +29,6 @@ from app.ycloud import E164
 # O que a corretora lê em cada motivo (valores de HandoffReason).
 MOTIVOS = {
     "name_restriction": "restrição no nome ou dívida",
-    "self_employed": "renda de autônomo ou informal",
     "special_case": "caso especial (aposentado, pensionista, servidor ou já tem imóvel)",
     "human_request": "pediu para falar com você",
     "documents": "mandou documentos",

@@ -16,10 +16,6 @@ Claro! Já vou avisar a Corretora Branca, e ela continua com você por aqui 😊
 
 Obrigado por me contar! Cada situação dessas é diferente, então quem olha é a própria Corretora Branca. Já vou avisar ela, tá bom? 😊
 
-# self_employed
-
-Perfeito! Pra quem trabalha por conta, a análise é caso a caso, e a Corretora Branca prefere explicar ela mesma. Já vou avisar ela 😊
-
 # special_case
 
 Esse caso quem olha é a própria Corretora Branca, porque cada situação é diferente. Já vou avisar ela 😊

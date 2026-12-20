@@ -26,6 +26,7 @@ from typing import Any, Protocol
 from app import ferramentas, metricas
 from app import llm as llm_modulo
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
+from app.privacidade import remover_cpf
 from app.prompts import CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
 
 MAX_BALOES = 3
@@ -292,10 +293,11 @@ def _montar_chat(
 ) -> list[dict[str, Any]]:
     # O prompt de sistema vai sempre; o corte é só no histórico, que é o que
     # cresce e estoura o limite de entrada do provedor.
+    # remover_cpf de novo aqui: conversa gravada antes da regra ainda tem CPF.
     chat = [{"role": "system", "content": mensagem_de_sistema()}]
     for anterior in list(history)[-limite:]:
         chat.append(_para_chat(anterior))
-    chat.extend({"role": "user", "content": texto} for texto in messages)
+    chat.extend({"role": "user", "content": remover_cpf(texto)} for texto in messages)
     return chat
 
 
@@ -310,7 +312,7 @@ def mensagem_de_sistema() -> str:
 
 
 def _para_chat(mensagem: MensagemDaConversa) -> dict[str, str]:
-    texto = descrever(mensagem.tipo, mensagem.texto)
+    texto = remover_cpf(descrever(mensagem.tipo, mensagem.texto))
     if mensagem.autor == "lead":
         return {"role": "user", "content": texto}
     if mensagem.autor == "corretora":

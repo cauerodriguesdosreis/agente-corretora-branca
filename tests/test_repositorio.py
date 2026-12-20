@@ -69,6 +69,15 @@ def banco_vazio(conexao):
     return all(contar(conexao, tabela) == 0 for tabela in TABELAS)
 
 
+def test_cpf_digitado_nao_fica_no_banco(conexao, exemplo):
+    evento = exemplo("inbound_texto")
+    evento["whatsappInboundMessage"]["text"]["body"] = "meu cpf é 529.982.247-25"
+
+    salvar_mensagem(conexao, ler_evento(evento))
+
+    assert conexao.execute("SELECT texto FROM mensagens").fetchall() == [("meu cpf é [CPF removido]",)]
+
+
 def test_wamid_repetido_nao_duplica(conexao, exemplo):
     msg = ler_evento(exemplo("inbound_texto"))
 

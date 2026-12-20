@@ -254,6 +254,17 @@ def test_modo_teste_processa_numero_liberado(cliente, banco, evento, monkeypatch
     assert [m.telefone for m in banco.salvas] == [LEAD]
 
 
+def test_cpf_digitado_nao_chega_ao_banco_nem_ao_log(cliente, banco, agendados, evento, monkeypatch, capsys):
+    monkeypatch.setenv("NUMEROS_LIBERADOS", LEAD)
+    corpo = evento("inbound_texto", LEAD)
+    corpo["whatsappInboundMessage"]["text"]["body"] = "meu cpf é 52998224725"
+
+    assert postar(cliente, corpo).status_code == 200
+
+    assert [m.texto for m in banco.salvas] == ["meu cpf é [CPF removido]"]
+    assert "52998224725" not in repr(agendados) + capsys.readouterr().out
+
+
 def test_sem_agente_modo_vale_o_modo_teste(cliente, banco, evento):
     # Lead de anúncio, que passaria em produção: sem a variável, não passa.
     assert postar(cliente, evento("inbound_anuncio", LEAD)).status_code == 200

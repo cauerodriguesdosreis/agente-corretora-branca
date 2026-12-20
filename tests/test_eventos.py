@@ -59,6 +59,18 @@ def test_arquivo_do_lead_nao_e_guardado(exemplo, tipo, mime):
         assert arquivo[campo] not in repr(msg)
 
 
+def test_cpf_digitado_sai_na_leitura(exemplo):
+    # LGPD: no texto, na legenda e no eco da corretora (que pode repetir o CPF do lead).
+    texto, legenda, eco = exemplo("inbound_texto"), exemplo("inbound_imagem"), exemplo("eco_texto")
+    texto["whatsappInboundMessage"]["text"]["body"] = "meu cpf é 529.982.247-25"
+    legenda["whatsappInboundMessage"]["image"]["caption"] = "RG, cpf 52998224725"
+    eco["whatsappMessage"]["text"]["body"] = "confirma o 529982247-25?"
+
+    assert ler_evento(texto).texto == "meu cpf é [CPF removido]"
+    assert ler_evento(legenda).texto == "RG, cpf [CPF removido]"
+    assert ler_evento(eco).texto == "confirma o [CPF removido]?"
+
+
 def test_eco_de_texto_da_corretora(exemplo):
     msg = ler_evento(exemplo("eco_texto"))
 

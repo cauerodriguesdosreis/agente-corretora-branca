@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from app.privacidade import remover_cpf
+
 # Mensagem que o lead mandou para o número da corretora.
 MENSAGEM_DO_LEAD = "whatsapp.inbound_message.received"
 # Mensagem que a corretora mandou pelo app do WhatsApp Business (Coexistence).
@@ -104,6 +106,12 @@ def ler_evento(evento: Any) -> Mensagem | None:
 
 
 def _texto(dados: dict[str, Any], tipo: str) -> str | None:
+    # O CPF sai já na leitura: daqui em diante (banco, IA, log) ninguém o vê.
+    texto = _texto_original(dados, tipo)
+    return remover_cpf(texto) if texto else None
+
+
+def _texto_original(dados: dict[str, Any], tipo: str) -> str | None:
     if tipo == "text":
         return (dados.get("text") or {}).get("body") or None
     if tipo in TIPOS_COM_LEGENDA:

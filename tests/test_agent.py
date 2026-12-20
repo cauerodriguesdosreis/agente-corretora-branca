@@ -95,6 +95,26 @@ def test_chat_tem_prompt_historico_e_mensagens_novas():
     ]
 
 
+def test_cpf_nao_vai_para_a_ia_nem_do_historico_antigo():
+    # O histórico pode ter sido gravado antes de o CPF sair na leitura.
+    ia = IAFalsa()
+    historico = [
+        Registro("lead", "meu cpf é 529.982.247-25"),
+        Registro("corretora", "anotei 52998224725"),
+        Registro("agente", "Oie!"),
+    ]
+
+    respond(["é 529982247-25 mesmo"], history=historico, llm=ia)
+
+    (chat,) = ia.chamadas
+    assert [m["content"] for m in chat[1:]] == [
+        "meu cpf é [CPF removido]",
+        PREFIXO_CORRETORA + "anotei [CPF removido]",
+        "Oie!",
+        "é [CPF removido] mesmo",
+    ]
+
+
 def test_historico_leva_so_as_ultimas_30_mensagens_por_padrao(monkeypatch):
     monkeypatch.delenv("LLM_MAX_HISTORY_MESSAGES", raising=False)
     ia = IAFalsa()

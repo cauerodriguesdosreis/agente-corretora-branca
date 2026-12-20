@@ -41,3 +41,12 @@ The broker's answer: self-employed, informal, odd jobs and app drivers do not ne
 - **Joint income.** Anyone can join, even a friend. Each person sends all of their own documents; those married in a civil ceremony add the marriage certificate, and the divorced, the certificate with the divorce annotation. `consultar_documentos` appends these lines with `composicao_renda` set to `composta`.
 - **Denied restriction.** "Não tenho restrição", "não possuo nome sujo", "sem restrição" and similar no longer hand off. Only the denied part is ignored: "não tenho restrição, mas tô devendo" still does.
 - **Privacy (LGPD).** Clients now send bank statements. The service reads only the type and caption of an image or PDF: the file is never downloaded, and its link, id and name are not saved. It stays in WhatsApp, where the broker opens it. What the client types, captions included, is saved as a message.
+
+## Update (2026-12-20, 16:15): MEI goes back to the broker, certificates for every buyer
+
+This corrects two points of the update above.
+
+- **MEI hands off at once.** Caixa does not accept MEI as such: the client buys as self-employed, and the broker wants to look at each case. The new reason `mei` in `check_inbound` covers MEI, "microempreendedor individual" and the client's own CNPJ ("tenho CNPJ"), with its own bridge message and "MEI" as the reason in the alert. Denying it ("não sou MEI", "negócio próprio sem MEI") does not hand off, and neither does asking for the broker's CNPJ. Self-employed, informal, odd jobs, app drivers and an own business without MEI stay with the agent.
+- **The bridge does not say what Caixa accepts.** It only says that each case is different and that the broker looks at it: the reason above is for her, not a credit answer for the client.
+- **Certificates are for every buyer**, not only for joint income: the marriage certificate if married in a civil ceremony, and the one with the divorce annotation if divorced. They are now in the `CLT` and `Autonomo` lists; `composta` only adds that each person sends all of their own documents.
+- **ID and proof of address confirmed.** RG or CNH is accepted from everyone and proof of address is mandatory. `documentos.csv` already had both.

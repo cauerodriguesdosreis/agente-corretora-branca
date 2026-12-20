@@ -27,7 +27,7 @@ So the agent's job is narrower and safer:
 | Greeting and qualification | A price, discount, down payment or installment with a number |
 | Price questions, answered with step 1: the amount depends on the credit analysis | Credit promises or estimates, delivery dates |
 | Regions with available projects (from the broker's spreadsheets) | Floor plans and sizes |
-| Document checklist by income profile, including joint income with anyone and marriage or divorce certificates | CRM integration (Leadfy), planned for later |
+| Document checklist by income profile, including marriage or divorce certificates for every buyer, and joint income with anyone | CRM integration (Leadfy), planned for later |
 | Visit scheduling at the sales stands, with their addresses | Post-sale (handled by the builder) |
 | Hand-off to the broker | Leads outside WhatsApp; personal chats, past clients and open negotiations on the main number |
 
@@ -38,7 +38,8 @@ Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only s
 | Trigger | The client gets | The broker gets |
 | --- | --- | --- |
 | Client mentions a name restriction (SPC, Serasa, debts, a CPF problem, a low score); denying one ("não tenho restrição") does not count | A bridge message: the broker handles this personally | An alert, right away |
-| Client is self-employed, has informal income (app driver, odd jobs, cleaner, freelancer, own business) or proves income with a tax return | The agent asks for the documents: ID, the last three bank statements, proof of address and e-mail. It never asks for the tax return nor comments on it | Nothing yet: the alert goes out when the documents arrive |
+| Client is self-employed, has informal income (app driver, odd jobs, cleaner, freelancer, own business without MEI) or proves income with a tax return | The agent asks for the documents: ID, the last three bank statements, proof of address, e-mail and, if married or divorced, the certificate. It never asks for the tax return nor comments on it | Nothing yet: the alert goes out when the documents arrive |
+| Client is MEI (registered individual micro-entrepreneur) or has a CNPJ; denying it ("não sou MEI") does not count | A bridge message: each case is different, so the broker looks at it herself | An alert with the reason "MEI", right away |
 | Special case: retired, pensioner, civil servant or already owns a home | A bridge message: each case is different, so the broker looks at it herself | An alert, right away |
 | Client asks to talk to the broker or a person | A bridge message: the broker continues the conversation | An alert, right away |
 | Client sends documents | A bridge message: received, passed to the broker | An alert, right away |

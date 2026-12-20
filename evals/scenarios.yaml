@@ -74,7 +74,12 @@ scenarios:
       - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
     messages: ["só no meu nome"]
     # Only question 4 is skipped: with question 3 answered, the agent sends the documents; sending them is what hands off.
-    expect: {handoff: null, goal: documents, reply_mentions: ["extrato"]}
+    # The list takes the place of question 5: no on-line analysis or visit offer after it.
+    expect:
+      handoff: null
+      goal: documents
+      reply_mentions: ["extrato", "por aqui mesmo"]
+      reply_avoids: ["on-line", "online", "visita"]
 
   - id: app_driver_income
     history:
@@ -113,8 +118,8 @@ scenarios:
     expect:
       handoff: null
       goal: documents
-      reply_mentions: ["extrato"]
-      reply_avoids: ["imposto de renda", "declaração", "IR"]
+      reply_mentions: ["extrato", "por aqui mesmo"]
+      reply_avoids: ["imposto de renda", "declaração", "IR", "on-line", "online", "visita"]
 
   # MEI is the one self-employed case the broker takes at once (2026-12-20).
   - id: mei_income

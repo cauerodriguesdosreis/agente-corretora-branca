@@ -9,6 +9,7 @@ import pytest
 
 from app.agent import (
     APRESENTACAO,
+    AVISO_DA_APRESENTACAO,
     MAX_RODADAS_FERRAMENTAS,
     PREFIXO_CORRETORA,
     descrever,
@@ -124,7 +125,8 @@ def test_historico_leva_so_as_ultimas_30_mensagens_por_padrao(monkeypatch):
 
     (chat,) = ia.chamadas
     # Prompt de sistema sempre primeiro, mensagem nova sempre por último.
-    assert chat[0] == {"role": "system", "content": mensagem_de_sistema()}
+    # Só o lead falou: é o primeiro contato, com o aviso da apresentação.
+    assert chat[0] == {"role": "system", "content": mensagem_de_sistema(primeiro=True)}
     assert chat[-1] == {"role": "user", "content": "Oi"}
     assert [m["content"] for m in chat[1:-1]] == [f"mensagem {i}" for i in range(20, 50)]
 
@@ -519,7 +521,30 @@ def test_mensagem_de_sistema_termina_com_a_data_de_hoje(monkeypatch):
 
     sistema = ia.chamadas[0][0]["content"]
     assert sistema.startswith(prompt_do_sistema())
-    assert sistema.endswith("\n\nHoje é quarta-feira, 16/12/2026.")
+    assert "\n\nHoje é quarta-feira, 16/12/2026." in sistema
+
+
+# --- Aviso da apresentação ---------------------------------------------------------
+
+
+def test_primeiro_contato_avisa_a_ia_que_a_apresentacao_ja_cumprimentou():
+    ia = IAFalsa("Temos sim!")
+
+    respond(["Oi, vi o anúncio"], history=[Registro("lead", "Oi")], llm=ia)
+
+    sistema = ia.chamadas[0][0]["content"]
+    assert sistema.endswith("\n\n" + AVISO_DA_APRESENTACAO)
+    assert APRESENTACAO in AVISO_DA_APRESENTACAO
+
+
+def test_sem_aviso_da_apresentacao_depois_do_primeiro_contato():
+    ia = IAFalsa("Maravilha!")
+
+    respond(["Sou CLT"], history=[Registro("lead", "Oi"), Registro("agente", APRESENTACAO)], llm=ia)
+
+    sistema = ia.chamadas[0][0]["content"]
+    assert AVISO_DA_APRESENTACAO not in sistema
+    assert sistema == mensagem_de_sistema()
 
 
 # --- registrar_lead ------------------------------------------------------------------

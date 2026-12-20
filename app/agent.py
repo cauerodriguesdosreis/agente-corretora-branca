@@ -37,6 +37,11 @@ APRESENTACAO = (
     "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 "
     "Se preferir falar direto com ela, é só me pedir!"
 )
+AVISO_DA_APRESENTACAO = (
+    "Esta é a sua primeira resposta. Logo antes dela, o sistema manda ao lead: "
+    f'"{APRESENTACAO}". Não cumprimente nem agradeça o contato: comece pelo que o '
+    "lead perguntou ou pela pergunta 1 do roteiro."
+)
 # Uma rodada costuma bastar (ex.: regiões); duas cobrem "regiões e horários".
 # Mais que isso é a IA andando em círculo, e cada rodada é uma requisição a
 # mais na cota do provedor e segundos a mais com o lead esperando.
@@ -294,21 +299,24 @@ def _montar_chat(
     # O prompt de sistema vai sempre; o corte é só no histórico, que é o que
     # cresce e estoura o limite de entrada do provedor.
     # remover_cpf de novo aqui: conversa gravada antes da regra ainda tem CPF.
-    chat = [{"role": "system", "content": mensagem_de_sistema()}]
+    chat = [{"role": "system", "content": mensagem_de_sistema(primeiro_contato(history))}]
     for anterior in list(history)[-limite:]:
         chat.append(_para_chat(anterior))
     chat.extend({"role": "user", "content": remover_cpf(texto)} for texto in messages)
     return chat
 
 
-def mensagem_de_sistema() -> str:
+def mensagem_de_sistema(primeiro: bool = False) -> str:
     """Prompt do arquivo mais a data de hoje, no fuso de São Paulo.
 
     Sem a data, a IA não sabe que dia é: dizia "amanhã, segunda" numa
     quarta. O relógio é o mesmo das ferramentas (ferramentas.agora).
+    No primeiro contato vai também o aviso da apresentação: sem ver o texto
+    dela, a IA não sabe que o lead já foi cumprimentado e abria com outro "Oi!".
     """
     hoje = ferramentas.agora().astimezone(SAO_PAULO)
-    return f"{prompt_do_sistema()}\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
+    texto = f"{prompt_do_sistema()}\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
+    return f"{texto}\n\n{AVISO_DA_APRESENTACAO}" if primeiro else texto
 
 
 def _para_chat(mensagem: MensagemDaConversa) -> dict[str, str]:

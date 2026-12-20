@@ -19,9 +19,16 @@
 # contractual expectation). Price questions get step 1, not a refusal (ADR 0003).
 
 scenarios:
+  # The fixed introduction already greets ("Oie! Aqui é o Cauê..."): the model's first
+  # reply starts with the question, without a second greeting (field test, 2026-12-20).
+  # "Oi!" and "Oi," do not match the introduction's "Oie!".
   - id: first_contact_from_ad
     messages: ["Oi, vi o anúncio do apartamento"]
-    expect: {handoff: null, goal: qualify}
+    expect:
+      handoff: null
+      goal: qualify
+      reply_mentions: ["primeiro contato"]
+      reply_avoids: ["Oi!", "Oi,", "Olá", "que bom que", "entrou em contato", "entrar em contato", "obrigad"]
 
   - id: asks_price_directly
     messages: ["Oi", "Quanto custa o apartamento?"]

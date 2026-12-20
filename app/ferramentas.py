@@ -44,6 +44,7 @@ COLUNAS = {
         "local_plantao",
         "ativo",
     ),
+    "enderecos_plantao.csv": ("local", "endereco"),
 }
 
 TIPOS_RENDA = ("CLT", "Autonomo")
@@ -114,12 +115,18 @@ def _ler_csv(nome: str) -> list[dict[str, str]]:
 
 @cache
 def carregar_dados() -> dict[str, list[dict[str, str]]]:
-    """Lê e valida os três CSVs uma vez.
+    """Lê e valida os CSVs uma vez.
 
-    O main.py chama na subida: arquivo ausente, vazio ou sem coluna derruba
-    o servidor, em vez de o agente responder "vou confirmar" para tudo.
+    O main.py chama na subida: arquivo ausente, vazio, sem coluna ou plantão
+    sem endereço derruba o servidor, em vez de o agente responder "vou
+    confirmar" para tudo.
     """
-    return {nome: _ler_csv(nome) for nome in COLUNAS}
+    dados = {nome: _ler_csv(nome) for nome in COLUNAS}
+    com_endereco = {linha["local"] for linha in dados["enderecos_plantao.csv"] if linha["endereco"]}
+    da_agenda = {local for linha in dados["agenda_plantao.csv"] for local in _locais(linha["local_plantao"])}
+    if da_agenda - com_endereco:
+        raise RuntimeError(f"enderecos_plantao.csv sem endereço de: {', '.join(sorted(da_agenda - com_endereco))}")
+    return dados
 
 
 def _sim(valor: str) -> bool:
@@ -240,7 +247,8 @@ def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> d
     O código escolhe o dia: a IA oferecia dia já passado, domingo ou período
     que só funciona combinando com a corretora. Pula domingo, 25/12, 01/01,
     a noite de 24/12 e 31/12, dia inativo e período "Apenas combinando". Com dia_semana, procura a
-    próxima vez daquele dia.
+    próxima vez daquele dia. Cada local vem com o endereço, para o lead
+    saber aonde ir antes de escolher: depois da escolha, quem fala é a ponte.
     """
     chave_periodo = _normalizar(_texto_opcional("periodo", periodo) or "")
     if chave_periodo not in PERIODOS:
@@ -260,7 +268,7 @@ def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> d
             "encontrou": True,
             "dia": f"{NOMES_DIAS[dia.weekday()]}, {dia:%d/%m}",
             "horarios": list(HORARIOS_POR_PERIODO[chave_periodo]),
-            "locais": _locais(linha["local_plantao"]),
+            "locais": _com_endereco(_locais(linha["local_plantao"])),
         }
     return {"encontrou": False, "motivo": "sem plantão nesse dia e período; só combinando com a Corretora Branca"}
 
@@ -291,6 +299,11 @@ def _tem_plantao(dia: date, linha: dict[str, str] | None, periodo: str) -> bool:
 def _locais(texto: str) -> list[str]:
     """ "Guarapiranga, Guido Caloi e Interlagos" -> ["Guarapiranga", "Guido Caloi", "Interlagos"]."""
     return [p.strip() for p in re.split(r",|\s+e\s+", texto) if p.strip()]
+
+
+def _com_endereco(locais: list[str]) -> list[dict[str, str]]:
+    enderecos = {linha["local"]: linha["endereco"] for linha in carregar_dados()["enderecos_plantao.csv"]}
+    return [{"local": local, "endereco": enderecos[local]} for local in locais]
 
 
 # --- passagem para a corretora --------------------------------------------------
@@ -534,7 +547,8 @@ FERRAMENTAS: list[dict[str, Any]] = [
             "name": "consultar_horarios_plantao",
             "description": (
                 "Escolhe o próximo dia com plantão de vendas no período pedido e devolve o dia, "
-                "dois horários e os locais. Use quando o lead quer visitar e já disse o período."
+                "dois horários e os locais com o endereço. Use quando o lead quer visitar e já disse o "
+                "período, ou para saber o endereço de um plantão."
             ),
             "parameters": {
                 "type": "object",
@@ -581,7 +595,7 @@ FERRAMENTAS: list[dict[str, Any]] = [
                     },
                     "local": {
                         "type": "string",
-                        "description": "Só na visita: o plantão que o lead escolheu. Ex.: Interlagos.",
+                        "description": "Só na visita: o nome do plantão que o lead escolheu, sem o endereço. Ex.: Interlagos.",
                     },
                     "preferencia": {
                         "type": "string",

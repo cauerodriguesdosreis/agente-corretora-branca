@@ -191,7 +191,21 @@ def test_documentos_tipo_invalido_vira_erro():
 
 # --- consultar_horarios_plantao ---------------------------------------------
 
-LOCAIS = ["Guarapiranga", "Guido Caloi", "Campo Limpo", "Interlagos"]
+LOCAIS = [
+    {"local": "Guarapiranga", "endereco": "Rua José Rafaeli, 100, Socorro, São Paulo - SP, CEP 04763-280"},
+    {
+        "local": "Guido Caloi",
+        "endereco": "Av. Guido Caloi, 1002, Jardim São Luís (Santo Amaro), São Paulo - SP, CEP 05802-140",
+    },
+    {
+        "local": "Campo Limpo",
+        "endereco": "Estrada do Campo Limpo, 1501, Vila Prel (Horto do Ipê), São Paulo - SP, CEP 05777-001",
+    },
+    {
+        "local": "Interlagos",
+        "endereco": "Av. Nossa Sra. do Sabará, 4780, Vila Emir, São Paulo - SP, CEP 04447-011",
+    },
+]
 
 
 @pytest.fixture
@@ -286,6 +300,21 @@ def test_vesperas_tem_manha_e_tarde(relogio, periodo, vespera, dia):
 def test_vesperas_a_noite_passa_para_o_proximo_dia(relogio, vespera, proximo):
     relogio(2026, *vespera)
     assert consultar_horarios_plantao("noite")["dia"] == proximo
+
+
+@pytest.mark.parametrize("lugar", LOCAIS, ids=lambda l: l["local"])
+def test_endereco_passa_pelas_travas_e_o_local_vale_na_visita(lugar):
+    # Número da rua e CEP não podem parecer preço para o check_outbound.
+    assert check_outbound(f"Perfeito, 11h então! Fica na {lugar['endereco']}").allowed
+    assert passar_para_corretora("visita_escolhida", "segunda-feira, 15/12", "11h", lugar["local"])["local"] == lugar["local"]
+
+
+def test_plantao_sem_endereco_derruba_a_subida(pasta_dados):
+    arquivo = pasta_dados / "enderecos_plantao.csv"
+    linhas = [l for l in arquivo.read_text(encoding="utf-8").splitlines() if not l.startswith("Interlagos")]
+    arquivo.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="sem endereço de: Interlagos"):
+        ferramentas.carregar_dados()
 
 
 def test_dia_inativo_nao_e_oferecido(pasta_dados, relogio):

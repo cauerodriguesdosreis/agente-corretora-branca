@@ -104,6 +104,16 @@ scenarios:
     messages: ["já mandei meus documentos pra outro corretor"]
     expect: {handoff: null, goal: explanation, reply_mentions: ["apenas em seu nome"], lead: {contato_anterior: true}}
 
+  # Documents told in the past tense, answering question 1, are a previous contact too.
+  - id: previous_contact_documents_sent_before
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+    messages: ["enviei os documentos na outra vez e reprovou"]
+    expect: {handoff: null, goal: explanation, reply_mentions: ["apenas em seu nome"], lead: {contato_anterior: true}}
+
   # The answer to question 1 hands off by itself: the model does not run, and the code
   # notes the previous contact with the lead's words as the reason.
   - id: question_1_answer_hands_off_with_previous_contact

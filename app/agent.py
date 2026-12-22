@@ -151,8 +151,9 @@ def respond(
     """
     if has_attachment:
         return _passagem(HandoffReason.DOCUMENTS, history or ())
+    na_pergunta_1 = responde_a_pergunta_1(history or ())
     for texto in messages:
-        motivo = check_inbound(texto)
+        motivo = check_inbound(texto, answering_question_1=na_pergunta_1)
         if motivo is not None:
             return _passagem(motivo, history or (), lead=contato_na_resposta_a_pergunta_1(messages, history or ()))
     if precisa_de_abertura(history or ()):
@@ -300,6 +301,12 @@ def normalizar_saida(texto: str) -> str:
     return _ESPACO_NO_FIM_DA_LINHA.sub("", texto.translate(_TROCAS)).strip()
 
 
+def responde_a_pergunta_1(history: Sequence[MensagemDaConversa]) -> bool:
+    """A última fala do agente foi a pergunta 1 (já visitou, fez análise ou é o primeiro contato)."""
+    ultima = next((m for m in reversed(history) if m.autor == "agente"), None)
+    return ultima is not None and _PERGUNTA_1 in _dobrar(ultima.texto or "")
+
+
 def contato_na_resposta_a_pergunta_1(
     messages: Sequence[str], history: Sequence[MensagemDaConversa]
 ) -> dict[str, Any] | None:
@@ -308,8 +315,7 @@ def contato_na_resposta_a_pergunta_1(
     Só quando a última fala do agente foi a pergunta 1. O motivo é o texto do
     lead, sem CPF e curto, porque vai no alerta da corretora.
     """
-    ultima = next((m for m in reversed(history) if m.autor == "agente"), None)
-    if ultima is None or _PERGUNTA_1 not in _dobrar(ultima.texto or ""):
+    if not responde_a_pergunta_1(history):
         return None
     texto = " ".join(" ".join(messages).split())
     if not _CONTATO_ANTERIOR.search(_dobrar(texto)):

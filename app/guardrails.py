@@ -229,6 +229,11 @@ _PERSON = (
     r"(corretora|corretor|branca|atendente|humano|humana|pessoa de verdade|pessoa real|alguem)\b"
 )
 
+# Verbs of the documents hand-off: sending now or later, and sent before.
+_SENDING_NOW = r"segue|seguem|vou mandar|vou enviar|to mandando|estou mandando|estou enviando"
+_SENT_BEFORE = r"enviei|mandei|entreguei"
+_DOCUMENT = r"\b(documentos?|rg|cpf|holerites?|comprovantes?|extratos?|ctps|carteira de trabalho)\b"
+
 HANDOFF_PATTERNS: dict[HandoffReason, str] = {
     HandoffReason.NAME_RESTRICTION: (
         r"\bnome\s+(ta\s+|esta\s+)?(sujo|negativado|restrito)\b|\bnegativad[oa]\b"
@@ -269,19 +274,30 @@ HANDOFF_PATTERNS: dict[HandoffReason, str] = {
         rf"|{_NOT_ASKED}\b(chama|chame|chamar) {_PERSON}"
     ),
     # Sending documents hands off; asking which documents are needed does not.
-    HandoffReason.DOCUMENTS: (
-        r"\b(segue|seguem|enviei|mandei|vou mandar|vou enviar|to mandando|estou mandando|estou enviando)\b"
-        r".*\b(documentos?|rg|cpf|holerites?|comprovantes?|extratos?|ctps|carteira de trabalho)\b"
-    ),
+    HandoffReason.DOCUMENTS: rf"\b({_SENDING_NOW}|{_SENT_BEFORE})\b.*{_DOCUMENT}",
 }
 
+# Answering question 1 ("já visitou ou fez análise?"), "já enviei meus
+# documentos na outra vez" is a previous contact told in the past tense, not
+# documents sent to us: only sending now ("segue", "estou mandando") hands off.
+_DOCUMENTS_NOW = rf"\b({_SENDING_NOW})\b.*{_DOCUMENT}"
 
-def check_inbound(message: str, has_attachment: bool = False) -> HandoffReason | None:
-    """Return why the broker must take over, or None if the agent continues."""
+
+def check_inbound(
+    message: str, has_attachment: bool = False, answering_question_1: bool = False
+) -> HandoffReason | None:
+    """Return why the broker must take over, or None if the agent continues.
+
+    answering_question_1: the agent's last message was question 1 (previous
+    contact). Documents mentioned in the past tense then do not hand off;
+    an attachment, "segue" or "estou mandando" still do.
+    """
     if has_attachment:
         return HandoffReason.DOCUMENTS
     text = _SENT_ELSEWHERE.sub(" ", _DENIED_MEI.sub(" ", _DENIED_RESTRICTION.sub(" ", normalize(message))))
     for reason, pattern in HANDOFF_PATTERNS.items():
+        if reason is HandoffReason.DOCUMENTS and answering_question_1:
+            pattern = _DOCUMENTS_NOW
         if re.search(pattern, text):
             return reason
     return None

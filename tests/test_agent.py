@@ -1180,3 +1180,19 @@ def test_pergunta_3_no_mesmo_balao_sai_e_o_resto_fica():
     turno = respond(["primeiro. tem na Guido?"], history=PERGUNTA_1, llm=IAFalsa(resposta))
 
     assert turno.baloes == ["Temos sim na Guido Caloi!", *roteiro.explicacao()]
+
+
+
+def test_documentos_no_passado_na_resposta_a_pergunta_1_vao_para_a_ia():
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "sim"}')))
+
+    turno = respond(["ja mandei os documentos pro corretor antigo"], history=PERGUNTA_1, llm=ia)
+
+    assert turno.handoff is None
+    assert turno.baloes == roteiro.explicacao()
+
+
+def test_documentos_no_passado_fora_da_pergunta_1_passam():
+    turno = respond(["mandei meus documentos"], history=JA_CONVERSANDO, llm=IAFalsa("não deveria"))
+
+    assert turno.handoff is HandoffReason.DOCUMENTS

@@ -316,3 +316,35 @@ def test_service_hours_rejects_naive_datetime():
 def test_documents_sent_to_someone_else_stay_with_the_agent(message):
     # A previous contact, not documents sent to us.
     assert check_inbound(message) is None
+
+
+
+# Answering question 1, documents told in the past tense are a previous contact.
+@pytest.mark.parametrize(
+    "message",
+    [
+        "já enviei meus documentos em outra imobiliária",
+        "ja mandei os documentos pro corretor antigo",
+        "enviei os documentos na outra vez e reprovou",
+        "entreguei meu rg e holerite lá ano passado",
+    ],
+)
+def test_documents_in_the_past_answering_question_1_stay_with_the_agent(message):
+    assert check_inbound(message, answering_question_1=True) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["segue meus documentos", "seguem o rg e o holerite", "estou mandando meus documentos agora"],
+)
+def test_documents_sent_now_answering_question_1_still_hand_off(message):
+    assert check_inbound(message, answering_question_1=True) is HandoffReason.DOCUMENTS
+
+
+def test_attachment_answering_question_1_still_hands_off():
+    assert check_inbound("", has_attachment=True, answering_question_1=True) is HandoffReason.DOCUMENTS
+
+
+@pytest.mark.parametrize("message", ["mandei meus documentos", "enviei os documentos na outra vez e reprovou"])
+def test_documents_in_the_past_outside_question_1_still_hand_off(message):
+    assert check_inbound(message) is HandoffReason.DOCUMENTS

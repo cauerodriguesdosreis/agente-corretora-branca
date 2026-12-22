@@ -169,7 +169,10 @@ def inbound_handoff(scenario):
 
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["id"])
 def test_scenario_agrees_with_guardrails(scenario):
-    assert check_inbound(scenario["messages"][-1]) == inbound_handoff(scenario)
+    from app.agent import responde_a_pergunta_1
+
+    na_pergunta_1 = responde_a_pergunta_1(history(scenario))
+    assert check_inbound(scenario["messages"][-1], answering_question_1=na_pergunta_1) == inbound_handoff(scenario)
 
 
 def needs_model(scenario):

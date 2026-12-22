@@ -14,6 +14,7 @@ derrubar o atendimento.
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -350,6 +351,58 @@ def passar_para_corretora(
     if local_ok is None:
         raise ValueError(f"local deve ser um plantão da agenda: {', '.join(locais)}")
     return {"passagem": VISITA, "dia": dia_ok, "horario": horario_ok, "local": local_ok}
+
+
+INSISTIU_EM_VALOR = "insistiu_em_valor"
+# Pergunta de valor do lead, sem acento: preço, valor, parcela, entrada ou
+# "quanto custa/fica/é/sai". "quanto ganha" não conta.
+_PERGUNTA_DE_VALOR = re.compile(
+    r"\b(precos?|valor(es)?|parcelas?|entrada)\b|\bquanto( que)? (custa|custam|fica|ficam|e|sai|saem)\b"
+)
+# Recusa explícita dos caminhos (análise, documentos, visita). "só quero
+# saber o preço" sozinho é insistência, não recusa: espera a 3ª pergunta.
+_RECUSA_DOS_CAMINHOS = re.compile(
+    r"\bnada disso\b|\bdispenso\b"
+    r"|\bnao (quero|preciso|vou) (fazer |mandar |marcar |agendar )?(a |o |os |as |uma |um |nenhuma? )?"
+    r"(analise|visita|documentos?|lista|plantao)\b"
+)
+# Passo da seção Valor do sistema.md para cada pergunta antes da 3ª.
+_PASSO_DO_VALOR = {
+    1: "responda pelo passo 1 da seção Valor: depende do que a Caixa aprovar para o perfil dele, "
+    "por isso o primeiro passo é a análise; ofereça os dois caminhos",
+    2: "responda pelo passo 2 da seção Valor: reconheça e ofereça algo concreto, "
+    "a lista de documentos ou dois horários de visita",
+}
+
+
+def pergunta_de_valor(texto: str | None) -> bool:
+    """A mensagem do lead pergunta preço, valor, parcela, entrada ou quanto custa/fica/é."""
+    return bool(texto) and _PERGUNTA_DE_VALOR.search(_texto_de_busca(texto)) is not None
+
+
+def _texto_de_busca(texto: str) -> str:
+    return " ".join(_normalizar(texto).split())
+
+
+def erro_de_insistencia(do_lead: Sequence[str | None], novas: Sequence[str | None]) -> str | None:
+    """Por que insistiu_em_valor ainda não vale; None se vale.
+
+    A IA passava já na primeira pergunta de valor. Conta as mensagens do
+    lead que perguntam valor (do_lead: histórico e novas, em ordem); vale
+    a partir da 3ª, ou na 2ª se uma das novas recusa os caminhos.
+    """
+    perguntas = sum(1 for texto in do_lead if pergunta_de_valor(texto))
+    if perguntas >= 3:
+        return None
+    recusou = any(texto and _RECUSA_DOS_CAMINHOS.search(_texto_de_busca(texto)) for texto in novas)
+    if perguntas == 2 and recusou:
+        return None
+    if perguntas == 0:
+        return "o lead não perguntou valor: não passe por insistiu_em_valor; siga o roteiro"
+    return (
+        f"esta é a {perguntas}ª pergunta de valor do lead: não passe por insistiu_em_valor "
+        f"(só na 3ª, ou na 2ª se ele recusar os caminhos); {_PASSO_DO_VALOR[perguntas]}"
+    )
 
 
 def _preferencia(valor: Any) -> str:

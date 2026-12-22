@@ -10,6 +10,8 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    consultar as ferramentas (app/ferramentas.py) por até MAX_RODADAS_FERRAMENTAS
    rodadas; na seguinte, tool_choice "none" obriga a responder em texto.
    passar_para_corretora válida encerra o turno: vai a ponte do motivo.
+   insistiu_em_valor só vale da 3ª pergunta de valor do lead em diante (ou
+   na 2ª com recusa dos caminhos); antes, o erro volta para a IA.
    registrar_lead só confere os dados do lead; quem grava é o atendimento,
    com o Turno.lead. Uma rodada só dela não gasta as MAX_RODADAS_FERRAMENTAS
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
@@ -135,7 +137,10 @@ def respond(
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
-    conversa = _conversar(cliente, _montar_chat(messages, history or (), limite))
+    # Histórico inteiro, e não só o que vai para a IA: a 3ª pergunta de valor
+    # conta as do começo da conversa.
+    do_lead = [m.texto for m in history or () if m.autor == "lead"] + list(messages)
+    conversa = _conversar(cliente, _montar_chat(messages, history or (), limite), do_lead, messages)
     extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
     if conversa.passagem is not None:
         return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
@@ -221,9 +226,17 @@ class _Conversa:
     lead: dict[str, Any] = field(default_factory=dict)
     # Linhas que consultar_documentos devolveu neste turno, sem repetir.
     documentos: list[str] = field(default_factory=list)
+    # Textos do lead (histórico e novas) e só as novas, para conferir insistiu_em_valor.
+    do_lead: Sequence[str | None] = ()
+    novas: Sequence[str | None] = ()
 
 
-def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> _Conversa:
+def _conversar(
+    cliente: llm_modulo.ClienteLLM,
+    chat: list[dict[str, Any]],
+    do_lead: Sequence[str | None] = (),
+    novas: Sequence[str | None] = (),
+) -> _Conversa:
     """Chama a IA, executa as ferramentas que ela pedir e devolve o texto final.
 
     Uma chamada válida de passar_para_corretora encerra o turno ali: a IA não
@@ -233,7 +246,7 @@ def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> _C
     LimiteDoProvedor e RespostaIncompleta sobem sem tratamento, como antes:
     quem chama (app/atendimento.py) registra e não responde.
     """
-    conversa = _Conversa()
+    conversa = _Conversa(do_lead=do_lead, novas=novas)
     # Rodadas que contam para MAX_RODADAS_FERRAMENTAS.
     contadas = 0
     so_de_registro = 0
@@ -276,6 +289,14 @@ def _executar(chamada: Any, conversa: _Conversa) -> str:
     """Executa uma tool_call, anota o nome para o log e junta os dados do lead."""
     nome = chamada.function.name
     resultado = ferramentas.executar(nome, chamada.function.arguments)
+    pedido = ferramentas.pedido_de_passagem(nome, resultado)
+    if pedido is not None and pedido["passagem"] == ferramentas.INSISTIU_EM_VALOR:
+        # A IA passava na 1ª pergunta de valor; quem conta é o código. O erro
+        # volta para ela responder pelo passo da seção Valor, sem passagem.
+        erro = ferramentas.erro_de_insistencia(conversa.do_lead, conversa.novas)
+        if erro is not None:
+            print("Passagem: insistiu_em_valor recusada antes da 3ª pergunta de valor")
+            resultado = json.dumps({"erro": erro}, ensure_ascii=False)
     # Nome inventado pela IA não vai para o log: poderia carregar texto da conversa.
     rotulo = nome if nome in ferramentas.NOMES else "desconhecida"
     # ":vazio" mostra no log quando a IA procurou e não achou, sem

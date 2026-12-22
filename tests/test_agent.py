@@ -542,14 +542,75 @@ def test_passagem_valida_encerra_o_turno_sem_chamar_a_ia_de_novo():
     assert turno.ferramentas == ["passar_para_corretora"]
 
 
-def test_passagem_sem_visita_manda_a_ponte_do_motivo():
-    ia = IAFalsa(pede(("1", "passar_para_corretora", '{"motivo": "insistiu_em_valor"}')))
+# Duas perguntas de valor já respondidas: a próxima é a 3ª.
+DUAS_PERGUNTAS_DE_VALOR = [
+    *JA_CONVERSANDO,
+    Registro("lead", "qual o valor do apartamento?"),
+    Registro("agente", "Depende do que a Caixa aprovar pro seu perfil. Prefere análise on-line ou visita?"),
+    Registro("lead", "mas mais ou menos quanto fica?"),
+    Registro("agente", "Entendo! Te mando a lista de documentos ou dois horários de visita?"),
+]
+INSISTIU = '{"motivo": "insistiu_em_valor"}'
 
-    turno = respond(["mas quanto é???"], history=JA_CONVERSANDO, llm=ia)
+
+def test_passagem_sem_visita_manda_a_ponte_do_motivo():
+    ia = IAFalsa(pede(("1", "passar_para_corretora", INSISTIU)))
+
+    turno = respond(["mas quanto é???"], history=DUAS_PERGUNTAS_DE_VALOR, llm=ia)
 
     assert turno.handoff is HandoffReason.INSISTED_ON_PRICE
     assert turno.detalhe is None
     assert turno.baloes == ponte(HandoffReason.INSISTED_ON_PRICE)
+
+
+def test_insistiu_em_valor_na_primeira_pergunta_volta_erro_com_o_passo_1(capsys):
+    ia = IAFalsa(pede(("1", "passar_para_corretora", INSISTIU)), "Depende do que a Caixa aprovar pro seu perfil!")
+
+    turno = respond(["qual o valor do apartamento?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is None
+    assert turno.baloes == ["Depende do que a Caixa aprovar pro seu perfil!"]
+    erro = json.loads(ia.chamadas[1][-1]["content"])["erro"]
+    assert "1ª pergunta de valor" in erro and "passo 1 da seção Valor" in erro
+    saida = capsys.readouterr().out
+    assert "insistiu_em_valor recusada" in saida and "apartamento" not in saida
+
+
+def test_insistiu_em_valor_na_segunda_pergunta_volta_erro_com_o_passo_2():
+    historico = DUAS_PERGUNTAS_DE_VALOR[:4]
+    ia = IAFalsa(pede(("1", "passar_para_corretora", INSISTIU)), "Te mando a lista de documentos?")
+
+    turno = respond(["mas mais ou menos quanto fica?"], history=historico, llm=ia)
+
+    assert turno.handoff is None
+    erro = json.loads(ia.chamadas[1][-1]["content"])["erro"]
+    assert "2ª pergunta de valor" in erro and "passo 2 da seção Valor" in erro
+
+
+def test_insistiu_em_valor_na_terceira_pergunta_passa():
+    ia = IAFalsa(pede(("1", "passar_para_corretora", INSISTIU)))
+
+    turno = respond(["só quero saber o preço"], history=DUAS_PERGUNTAS_DE_VALOR, llm=ia)
+
+    assert len(ia.chamadas) == 1
+    assert turno.handoff is HandoffReason.INSISTED_ON_PRICE
+
+
+def test_insistiu_em_valor_na_segunda_pergunta_com_recusa_dos_caminhos_passa():
+    historico = DUAS_PERGUNTAS_DE_VALOR[:4]
+    ia = IAFalsa(pede(("1", "passar_para_corretora", INSISTIU)))
+
+    turno = respond(["não quero nada disso, só quero saber o preço"], history=historico, llm=ia)
+
+    assert turno.handoff is HandoffReason.INSISTED_ON_PRICE
+
+
+def test_irritado_passa_sem_contar_perguntas_de_valor():
+    ia = IAFalsa(pede(("1", "passar_para_corretora", '{"motivo": "irritado"}')))
+
+    turno = respond(["que atendimento horrível"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is HandoffReason.ANGRY
 
 
 def test_sem_horario_manda_a_ponte_com_a_preferencia():

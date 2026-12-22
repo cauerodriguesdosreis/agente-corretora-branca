@@ -613,3 +613,33 @@ def test_linhas_de_documentos_sem_repetir():
     assert len(linhas) == len(set(linhas))
     assert "Extrato do FGTS, se possuir" in linhas
     assert set(consultar_documentos("CLT")["lista"].splitlines()) <= set(linhas)
+
+
+@pytest.mark.parametrize(
+    "texto, pergunta",
+    [
+        ("qual o valor do apartamento?", True),
+        ("mas mais ou menos quanto fica?", True),
+        ("quanto é???", True),
+        ("e a PARCELA?", True),
+        ("precisa de entrada?", True),
+        ("só quero saber o preço", True),
+        ("quanto você ganha?", False),
+        ("tem em Santo Amaro?", False),
+        (None, False),
+    ],
+)
+def test_pergunta_de_valor(texto, pergunta):
+    assert ferramentas.pergunta_de_valor(texto) is pergunta
+
+
+def test_erro_de_insistencia_conta_as_perguntas_e_a_recusa():
+    uma, duas = ["qual o valor?"], ["qual o valor?", "quanto fica?"]
+    assert "1ª pergunta" in ferramentas.erro_de_insistencia(uma, uma)
+    assert "2ª pergunta" in ferramentas.erro_de_insistencia(duas, duas[1:])
+    assert ferramentas.erro_de_insistencia([*duas, "e o preço?"], ["e o preço?"]) is None
+    recusa = ["não quero fazer análise, quanto fica?"]
+    assert ferramentas.erro_de_insistencia([duas[0], *recusa], recusa) is None
+    # Recusa na 1ª não basta.
+    assert "1ª pergunta" in ferramentas.erro_de_insistencia(recusa, recusa)
+    assert "não perguntou valor" in ferramentas.erro_de_insistencia(["oi"], ["oi"])

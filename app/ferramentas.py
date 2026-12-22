@@ -191,6 +191,33 @@ def _tipo_de_renda(nome: str, valor: Any) -> str:
     return tipo
 
 
+def linhas_de_documentos() -> list[str]:
+    """Todas as linhas de documento da planilha, como a ferramenta escreve, sem repetir.
+
+    Para o agente reescrever um item que a IA mandou com parêntese
+    ("Extrato do FGTS (se possuir)") sem perder o conteúdo.
+    """
+    linhas: list[str] = []
+    for linha in carregar_dados()["documentos.csv"]:
+        texto = _linha_de_documento(linha["documento"], linha["observacao"])
+        if texto not in linhas:
+            linhas.append(texto)
+    return linhas
+
+
+def parenteses_dos_enderecos() -> set[str]:
+    """Trechos entre parênteses dos endereços do plantão ("(Santo Amaro)").
+
+    Fazem parte do endereço: o agente não os tira da resposta, nem quando o
+    endereço veio do histórico, sem consulta no turno.
+    """
+    return {
+        trecho
+        for linha in carregar_dados()["enderecos_plantao.csv"]
+        for trecho in re.findall(r"\([^()]*\)", linha["endereco"])
+    }
+
+
 def _linha_de_documento(documento: str, observacao: str) -> str:
     if not observacao:
         return documento

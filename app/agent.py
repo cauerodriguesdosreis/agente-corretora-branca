@@ -17,6 +17,7 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    troca a lista pela da ferramenta (completar_lista), sem nova chamada.
    Lista sem frase de abertura ganha ABERTURA_DA_LISTA (abrir_lista), e o
    que vem depois dela sai: termina em FECHAMENTO_DA_LISTA (fechar_lista).
+   Antes de tudo isso, o parêntese explicativo sai (tirar_parenteses).
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
    resposta final da IA ou a ponte fixa.
@@ -72,6 +73,8 @@ CONSULTAR_DOCUMENTOS = "consultar_documentos"
 ABERTURA_DA_LISTA = "Maravilha! Vou te passar o que é necessário:"
 # Única pergunta depois da lista: a IA emendava a pergunta 5 depois dela.
 FECHAMENTO_DA_LISTA = "Consegue me mandar por aqui mesmo?"
+# Trecho entre parênteses, com o espaço antes ("a CNH (ou outro documento com foto)").
+_PARENTESE = re.compile(r"[ \t]*\([^()\n]*\)")
 
 
 class MensagemDaConversa(Protocol):
@@ -137,6 +140,11 @@ def respond(
     if conversa.passagem is not None:
         return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
     rascunho = normalizar_saida(conversa.texto)
+    sem_parenteses = tirar_parenteses(rascunho)
+    if sem_parenteses != rascunho:
+        # Só o fato: o trecho tirado é texto da IA sobre o lead.
+        print("Resposta: parêntese explicativo tirado")
+        rascunho = sem_parenteses
     completo = completar_lista(rascunho, conversa.documentos)
     if completo != rascunho:
         # Só o fato: a lista pode ter dado do lead (estado civil).
@@ -301,6 +309,34 @@ def _dobrar(texto: str) -> str:
 def _nome_do_documento(linha: str) -> str:
     # A ferramenta escreve "documento, observação" ("Extrato do FGTS, se possuir").
     return _dobrar(linha.split(", ", 1)[0])
+
+
+def tirar_parenteses(texto: str) -> str:
+    """Tira da resposta o trecho entre parênteses e o espaço antes dele.
+
+    O sistema.md proíbe parêntese explicativo e a IA repetia: "registrado
+    (CLT)", "a CNH (ou outro documento com foto)", e o segundo inventa
+    documento. Roda antes do check_outbound, para a trava ver o mesmo texto
+    que o lead. Ficam o parêntese de um endereço do plantão ("(Santo
+    Amaro)"), conferido com os dados porque o endereço pode vir do
+    histórico, e o conteúdo de um item da lista de documentos: a linha vira
+    a da planilha ("Extrato do FGTS, se possuir"). Se não sobrar nada, fica
+    o original.
+    """
+    if "(" not in texto:
+        return texto
+    enderecos = {_dobrar(trecho) for trecho in ferramentas.parenteses_dos_enderecos()}
+    documentos = ferramentas.linhas_de_documentos()
+    linhas = texto.split("\n")
+    itens = _itens_da_lista(linhas, documentos)
+    novas = []
+    for indice, linha in enumerate(linhas):
+        if indice in itens and _PARENTESE.search(linha):
+            novas.append(next(d for d in documentos if _nome_do_documento(d) == itens[indice]))
+        else:
+            novas.append(_PARENTESE.sub(lambda m: m.group() if _dobrar(m.group()) in enderecos else "", linha))
+    resultado = "\n".join(novas)
+    return resultado if resultado.strip() else texto
 
 
 def _itens_da_lista(linhas: Sequence[str], documentos: Sequence[str]) -> dict[int, str]:

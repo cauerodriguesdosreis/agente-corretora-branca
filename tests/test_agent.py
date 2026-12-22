@@ -23,6 +23,7 @@ from app.agent import (
     primeiro_contato,
     respond,
     separar_baloes,
+    tirar_parenteses,
 )
 from app import ferramentas
 from app.ferramentas import FERRAMENTAS, consultar_documentos
@@ -805,3 +806,66 @@ def test_log_do_registro_nao_leva_os_valores(capsys):
     log = capsys.readouterr().out
     assert "Ferramentas: rodadas=1 chamadas=registrar_lead" in log
     assert "4321" not in log and "Grajaú" not in log
+
+
+# --- Parêntese explicativo ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "resposta, esperada",
+    [
+        # Respostas reais da IA (Groq), dezembro de 2026.
+        ("Você trabalha registrado (CLT) ou é autônomo?", "Você trabalha registrado ou é autônomo?"),
+        (
+            "Sem problema! Enquanto o RG fica pronto, você pode enviar a CNH (ou outro documento com foto) "
+            "que está na lista. Consegue me mandar por aqui mesmo?",
+            "Sem problema! Enquanto o RG fica pronto, você pode enviar a CNH que está na lista. "
+            "Consegue me mandar por aqui mesmo?",
+        ),
+    ],
+)
+def test_parentese_explicativo_sai_sem_passagem_nem_nova_chamada(resposta, esperada, capsys):
+    ia = IAFalsa(resposta)
+
+    turno = respond(["e agora?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is None
+    assert turno.text == esperada
+    assert len(ia.chamadas) == 1
+    log = capsys.readouterr().out
+    assert "Resposta: parêntese explicativo tirado" in log
+    assert "CLT" not in log and "documento com foto" not in log
+
+
+@pytest.mark.parametrize(
+    "endereco",
+    [
+        "Av. Guido Caloi, 1002, Jardim São Luís (Santo Amaro), São Paulo - SP, CEP 05802-140",
+        "Estrada do Campo Limpo, 1501, Vila Prel (Horto do Ipê), São Paulo - SP, CEP 05777-001",
+    ],
+)
+def test_parentese_do_endereco_do_plantao_fica_mesmo_sem_consulta_no_turno(endereco, capsys):
+    resposta = f"Perfeito! O plantão fica na {endereco}."
+    ia = IAFalsa(resposta)
+
+    turno = respond(["onde fica mesmo?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.ferramentas == []
+    assert turno.text == resposta
+    assert "parêntese" not in capsys.readouterr().out
+
+
+def test_item_da_lista_com_parentese_vira_a_linha_da_ferramenta():
+    assert tirar_parenteses("Extrato do FGTS (se possuir)") == "Extrato do FGTS, se possuir"
+    assert tirar_parenteses("Maravilha!\n- Certidão de casamento (se for casado no civil)\nE-mail") == (
+        "Maravilha!\nCertidão de casamento, se for casado no civil\nE-mail"
+    )
+
+
+def test_texto_sem_parentese_nao_muda():
+    texto = "Maravilha! Você já visitou ou fez análise de crédito, ou é o seu primeiro contato? 😊"
+    assert tirar_parenteses(texto) == texto
+
+
+def test_resposta_so_de_parentese_fica_como_veio():
+    assert tirar_parenteses("(sem problema)") == "(sem problema)"

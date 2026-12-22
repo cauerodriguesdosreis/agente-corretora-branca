@@ -602,3 +602,14 @@ def test_csv_sem_coluna_derruba_a_subida(pasta_dados):
     (pasta_dados / "documentos.csv").write_text("tipo_renda,documento\nCLT,RG\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="obrigatorio"):
         fonte_dados.carregar_dados()
+
+
+def test_parenteses_dos_enderecos_vem_dos_dados():
+    assert ferramentas.parenteses_dos_enderecos() == {"(Santo Amaro)", "(Horto do Ipê)"}
+
+
+def test_linhas_de_documentos_sem_repetir():
+    linhas = ferramentas.linhas_de_documentos()
+    assert len(linhas) == len(set(linhas))
+    assert "Extrato do FGTS, se possuir" in linhas
+    assert set(consultar_documentos("CLT")["lista"].splitlines()) <= set(linhas)

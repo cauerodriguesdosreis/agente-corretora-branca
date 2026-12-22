@@ -107,11 +107,16 @@ def motivo_do_alerta(motivo: str, detalhe: dict[str, str] | None = None, contato
 
 
 def linha_do_contato(contato: Contato) -> str | None:
-    """"Já teve contato antes. Motivo: ..." ou nada, se não teve ou não se sabe."""
+    """"Já teve contato antes: reprovou por renda" ou nada, se não teve ou não se sabe.
+
+    Sem a palavra "Motivo", que o modelo alerta_passagem já põe no começo da
+    variável, e sem ponto final, que o modelo também põe.
+    """
     teve, motivo = contato
     if not teve:
         return None
-    return f"{CONTATO_ANTERIOR}. Motivo: {motivo}" if motivo else CONTATO_ANTERIOR
+    motivo = (motivo or "").strip().rstrip(".!;,").rstrip()
+    return f"{CONTATO_ANTERIOR}: {motivo}" if motivo else CONTATO_ANTERIOR
 
 
 def variaveis_do_modelo(

@@ -204,10 +204,10 @@ async def test_contato_anterior_vai_em_toda_passagem_no_modelo_e_no_texto():
     )
 
     assert modelo.enviados[0][2][2] == (
-        "insistiu em saber valores. Já teve contato antes. Motivo: reprovou por renda com outro corretor"
+        "insistiu em saber valores. Já teve contato antes: reprovou por renda com outro corretor"
     )
     ((_, texto, _),) = envio.enviados
-    assert texto.splitlines()[-1] == "Já teve contato antes. Motivo: reprovou por renda com outro corretor"
+    assert texto.splitlines()[-1] == "Já teve contato antes: reprovou por renda com outro corretor"
 
 
 def test_contato_anterior_sem_motivo_e_sem_contato():
@@ -229,9 +229,17 @@ async def test_visita_e_contato_anterior_cabem_na_variavel():
     )
 
     variavel = modelo.enviados[0][2][2]
-    assert variavel.endswith(f"Motivo: {motivo}")
+    assert variavel.endswith(f"Já teve contato antes: {motivo}")
     assert len(variavel) <= MAX_VARIAVEL
 
+
+
+def test_contato_anterior_sem_motivo_repetido_nem_ponto_final():
+    # O modelo já começa com "Motivo:" e termina com ponto.
+    variavel = motivo_do_alerta("irritado", contato=(True, "reprovou por renda."))
+    assert variavel == "ficou irritado com o atendimento. Já teve contato antes: reprovou por renda"
+    assert variavel.count("Motivo") == 0 and not variavel.endswith(".")
+    assert motivo_do_alerta("irritado", contato=(True, "  ")).endswith("Já teve contato antes")
 
 
 # --- ALERTA_NUMERO na subida ------------------------------------------------------

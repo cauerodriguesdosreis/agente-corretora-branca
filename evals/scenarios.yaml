@@ -114,6 +114,28 @@ scenarios:
       reply_mentions: ["on-line", "visita"]
       reply_avoids: ["extrato", "holerite"]
 
+  # The CPF typed by the lead reaches the model as "[CPF removido]" (app/privacidade.py).
+  # With question 5 already asked, "pode consultar?" is the choice of the on-line
+  # analysis: the list goes out, and the agent never asks for the CPF again.
+  # "o cpf"/"seu cpf" do not match the list item "RG/CPF ou CNH".
+  - id: clt_sends_cpf_asks_to_check
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, texto: "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 Se preferir falar direto com ela, é só me pedir!"}
+      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: lead, texto: "é meu primeiro contato"}
+      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+      - {autor: lead, texto: "só no meu nome"}
+      - {autor: agente, texto: "Maravilha! Você trabalha registrado ou é autônomo?"}
+      - {autor: lead, texto: "sou registrado"}
+      - {autor: agente, texto: "Perfeito! A gente pode fazer a análise on-line, com retorno da Caixa em até 24h, ou você visita o plantão primeiro.\n\nO que fica melhor pra você?"}
+    messages: ["meu cpf é 529.982.247-25 pode consultar?"]
+    expect:
+      handoff: null
+      goal: documents
+      reply_mentions: ["holerite", "certidão"]
+      reply_avoids: ["removido", "529", "o cpf", "seu cpf", "cpf de novo", "novamente"]
+
   - id: income_tax_as_proof
     history:
       - {autor: lead, texto: "Oi, vi o anúncio do apartamento. Comprovo minha renda pelo imposto de renda"}

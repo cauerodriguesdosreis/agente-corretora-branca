@@ -122,3 +122,26 @@ def test_bloco_do_roteiro_faltando_ou_desconhecido_derruba_a_subida():
         ler_roteiro(_roteiro_com("anuncio", "Ok") + "\n\n# fechamento\n\nOi")
     with pytest.raises(RuntimeError, match="repetido: anuncio"):
         ler_roteiro(_roteiro_com("anuncio", "Ok") + "\n\n# anuncio\n\nOi")
+
+
+@pytest.mark.parametrize(
+    "regra_antiga",
+    [
+        "pergunte de qual anúncio veio",
+        "substitui a pergunta 5",
+        "no lugar da 5",
+        "no lugar da pergunta 5",
+        "Sua apresentação já é enviada",
+        "o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada",
+    ],
+)
+def test_regra_antiga_nao_volta_ao_prompt(regra_antiga):
+    # Roteiro da corretora (dez/2026): a explicação é fixa e todos passam pela pergunta 5.
+    assert regra_antiga not in prompt_do_sistema()
+
+
+def test_prompt_manda_chamar_explicar_programa_e_nao_perguntar_o_motivo():
+    texto = prompt_do_sistema()
+    assert "explicar_programa" in texto
+    assert "Nunca pergunte o motivo" in texto
+    assert "Todo lead passa pela pergunta 5" in texto

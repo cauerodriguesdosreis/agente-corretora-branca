@@ -588,9 +588,14 @@ def mensagem_de_sistema() -> str:
 
     Sem a data, a IA não sabe que dia é: dizia "amanhã, segunda" numa
     quarta. O relógio é o mesmo das ferramentas (ferramentas.agora).
+    O lançamento do anúncio vem de roteiro.md, para trocar o anúncio num
+    lugar só.
     """
     hoje = ferramentas.agora().astimezone(SAO_PAULO)
-    return f"{prompt_do_sistema()}\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
+    return (
+        f"{prompt_do_sistema()}\n\nLançamento do anúncio de agora: {roteiro.lancamento()}."
+        f"\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
+    )
 
 
 def _para_chat(mensagem: MensagemDaConversa) -> dict[str, str]:

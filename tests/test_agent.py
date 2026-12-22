@@ -768,7 +768,7 @@ def test_mensagem_de_sistema_termina_com_a_data_de_hoje(monkeypatch):
 
     sistema = ia.chamadas[0][0]["content"]
     assert sistema.startswith(prompt_do_sistema())
-    assert "\n\nHoje é quarta-feira, 16/12/2026." in sistema
+    assert sistema.endswith("\n\nLançamento do anúncio de agora: Guido Caloi.\n\nHoje é quarta-feira, 16/12/2026.")
 
 
 # --- registrar_lead ------------------------------------------------------------------

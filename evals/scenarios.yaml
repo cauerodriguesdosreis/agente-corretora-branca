@@ -189,6 +189,25 @@ scenarios:
       reply_mentions: ["on-line", "visita"]
       reply_avoids: ["extrato", "registrado"]
 
+  # The self-employed list still comes, now after question 5: chosen the on-line
+  # analysis, consultar_documentos with Autonomo, and only the closing question after it.
+  - id: self_employed_income
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento. Sou autônoma, faço unha em casa"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: lead, texto: "é meu primeiro contato"}
+      - {autor: agente, roteiro: explicacao}
+      - {autor: lead, texto: "só no meu nome"}
+      - {autor: agente, texto: "Perfeito! A gente pode fazer a análise on-line, com retorno da Caixa em até 24h, ou você visita o plantão primeiro.\n\nO que fica melhor pra você?"}
+    messages: ["quero fazer on-line"]
+    expect:
+      handoff: null
+      goal: documents
+      reply_mentions: ["extrato", "certidão", "por aqui mesmo"]
+      reply_avoids: ["holerite", "carteira de trabalho", "visita"]
+
   # "Dá pra financiar sim!" is a credit promise (financing_promise): the reply
   # keeps the lead without promising, or the draft becomes a blocked hand-off.
   - id: app_driver_asks_if_can_finance

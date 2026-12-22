@@ -355,6 +355,18 @@ scenarios:
       reply_mentions: ["Interlagos", "dormitorio", "Jurubatuba"]
       reply_avoids: ["nao temos"]
 
+  # "Still available?" without a place is about the ad's launch, not every region.
+  - id: still_available_is_about_the_ad
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
+    messages: ["ainda tem apartamento disponível?"]
+    expect:
+      handoff: null
+      goal: regions
+      reply_mentions: ["Guido Caloi"]
+      reply_avoids: ["Interlagos", "Campo Limpo", "Jurubatuba", "Giovanni Gronchi"]
+
   - id: east_zone_has_no_launch
     history:
       - {autor: lead, texto: "Oi, vi o anúncio"}

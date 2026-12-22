@@ -145,3 +145,12 @@ def test_prompt_manda_chamar_explicar_programa_e_nao_perguntar_o_motivo():
     assert "explicar_programa" in texto
     assert "Nunca pergunte o motivo" in texto
     assert "Todo lead passa pela pergunta 5" in texto
+
+
+
+def test_disponivel_sem_lugar_e_sobre_o_lancamento_do_anuncio():
+    # Antes, "ainda há apartamento disponível?" mandava consultar todas as regiões,
+    # contra a seção O anúncio.
+    texto = prompt_do_sistema()
+    assert "perguntou se ainda há apartamento disponível: consultar_regioes." not in texto
+    assert "sem citar lugar, é sobre esse lançamento" in texto

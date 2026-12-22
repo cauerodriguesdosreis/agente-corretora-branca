@@ -113,9 +113,12 @@ PRICE_OR_CREDIT_PATTERNS: dict[str, str] = {
         r"|(?<!\bse o )(?<!\bse seu )(?<!\bse o seu )\bcredito (ja )?(esta |ta |sai )?aprovado\b"
         r"|\b(aprovacao|credito) garantid[oa]\b|\bgarant\w* (a |sua |o |seu |o seu )?(aprovacao|credito)\b"
     ),
-    # Trava 2: promessa de financiar ou de benefício ("consegue financiar", "tem direito a", "ganha subsídio").
+    # Trava 2: promessa de financiar ou de benefício ("consegue financiar", "dá pra financiar sim",
+    # "tem direito a", "ganha subsídio"). "Consegue sim" e "dá certo" sozinhos não entram: aparecem
+    # na resposta sobre mandar documento e virariam passagem por rascunho bloqueado.
     "financing_promise": (
-        rf"{_NOT_AFTER_IF_OR_HOW_MUCH}\b(consegue|conseguiria|vai conseguir|pode|vai) financiar\b"
+        rf"{_NOT_AFTER_IF_OR_HOW_MUCH}\b(consegue|conseguiria|vai conseguir|pode|vai|da pra|da para|e possivel)"
+        r" financiar\b"
         rf"|{_NOT_AFTER_IF_OR_HOW_MUCH}\b(tem|teria|tera|vai ter) direito a\b"
         r"|\b(ganha|ganharia|vai ganhar|recebe|receberia|vai receber)\b[^.!?\n]{0,15}\bsubsidio"
     ),

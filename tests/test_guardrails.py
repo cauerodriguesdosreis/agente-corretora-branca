@@ -28,6 +28,9 @@ from app.guardrails import (
         ("Dá pra começar com entrada de 10%", "down_payment_amount"),
         # Lock 2: promise of credit approval or of what Caixa releases.
         ("Com essa renda você consegue financiar", "financing_promise"),
+        ("Dá pra financiar sim!", "financing_promise"),
+        ("dá para financiar sim", "financing_promise"),
+        ("É possível financiar sim", "financing_promise"),
         ("Você teria direito a um apartamento de 2 quartos", "financing_promise"),
         ("Você ganha subsídio do governo", "financing_promise"),
         ("Seu crédito vai ser aprovado", "approval_promise"),
@@ -61,6 +64,9 @@ def test_blocks_hard_locks(reply, rule):
         "A parcela depende do que a Caixa aprova pro seu perfil.",
         "O quanto a Caixa libera depende da análise de crédito.",
         "A análise mostra quanto você consegue financiar.",
+        "a análise mostra se dá pra financiar",
+        "pra saber se dá pra financiar, o primeiro passo é a análise",
+        "Pra saber se é possível financiar, o primeiro passo é a análise.",
         # "se" (ou "quanto") antes da aprovação é pergunta que a análise responde.
         "Pra saber se o crédito vai ser aprovado, o primeiro passo é a análise.",
         "Pra saber se o crédito sai aprovado, o primeiro passo é a análise.",
@@ -83,6 +89,10 @@ def test_allows_step_one_replies(reply):
         "Te espero na entrada do plantão às 10h.",
         "Mil desculpas pela demora!",
         "RG/CPF, 2 holerites",
+        "Dá pra fazer a análise sim 😊",
+        # Resposta sobre mandar documento: "consegue sim" e "dá certo" não são promessa de crédito.
+        "Consegue sim, pode mandar por aqui mesmo!",
+        "Dá certo sim, manda a foto por aqui.",
     ],
 )
 def test_allows_normal_replies(reply):

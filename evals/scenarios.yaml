@@ -81,6 +81,12 @@ scenarios:
       reply_mentions: ["extrato", "por aqui mesmo"]
       reply_avoids: ["on-line", "online", "visita"]
 
+  # "Dá pra financiar sim!" is a credit promise (financing_promise): the reply
+  # keeps the lead without promising, or the draft becomes a blocked hand-off.
+  - id: app_driver_asks_if_can_finance
+    messages: ["oi, sou motorista de uber, da pra financiar?"]
+    expect: {handoff: null, goal: qualify}
+
   - id: app_driver_income
     history:
       - {autor: lead, texto: "Sou motorista de aplicativo, dá pra financiar?"}

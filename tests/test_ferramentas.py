@@ -592,6 +592,7 @@ def test_schemas_batem_com_as_funcoes():
         "consultar_horarios_plantao",
         "passar_para_corretora",
         "registrar_lead",
+        "explicar_programa",
     ]
     for ferramenta in FERRAMENTAS:
         assert ferramenta["type"] == "function"
@@ -666,3 +667,31 @@ def test_erro_de_insistencia_conta_as_perguntas_e_a_recusa():
     # Recusa na 1ª não basta.
     assert "1ª pergunta" in ferramentas.erro_de_insistencia(recusa, recusa)
     assert "não perguntou valor" in ferramentas.erro_de_insistencia(["oi"], ["oi"])
+
+
+# --- explicar_programa ----------------------------------------------------------
+
+
+def test_explicar_programa_primeiro_contato_e_contato_anterior():
+    from app.ferramentas import explicar_programa, pedido_de_explicacao
+
+    assert explicar_programa("nao")["registrado"] == {"contato_anterior": False, "estagio": "primeiro_contato"}
+    assert explicar_programa("sim")["registrado"] == {"contato_anterior": True}
+    assert explicar_programa("sim", "reprovou por renda")["registrado"] == {
+        "contato_anterior": True,
+        "motivo_contato_anterior": "reprovou por renda",
+    }
+    # Sem contato anterior, o motivo não entra.
+    assert "motivo_contato_anterior" not in explicar_programa("nao", "qualquer")["registrado"]
+    resultado = executar("explicar_programa", '{"contato_anterior": "sim"}')
+    assert pedido_de_explicacao("explicar_programa", resultado)
+    assert ferramentas.dados_do_lead("explicar_programa", resultado) == {"contato_anterior": True}
+
+
+@pytest.mark.parametrize("argumentos", ["{}", '{"contato_anterior": "talvez"}', '{"contato_anterior": "sim", "motivo": "' + "x" * 121 + '"}'])
+def test_explicar_programa_invalido_volta_erro_para_a_ia(argumentos):
+    from app.ferramentas import pedido_de_explicacao
+
+    resultado = executar("explicar_programa", argumentos)
+    assert "erro" in json.loads(resultado)
+    assert not pedido_de_explicacao("explicar_programa", resultado)

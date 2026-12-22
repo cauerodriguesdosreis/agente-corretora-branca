@@ -13,6 +13,9 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    passar_para_corretora válida encerra o turno: vai a ponte do motivo.
    insistiu_em_valor só vale da 3ª pergunta de valor do lead em diante (ou
    na 2ª com recusa dos caminhos); antes, o erro volta para a IA.
+   explicar_programa válida também: vai a explicação de roteiro.md, com o
+   balão da IA antes, se houver. Pergunta 3 sem a ferramenta, com a
+   explicação ainda não enviada, vira a explicação (com_explicacao).
    registrar_lead só confere os dados do lead; quem grava é o atendimento,
    com o Turno.lead. Uma rodada só dela não gasta as MAX_RODADAS_FERRAMENTAS
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
@@ -81,6 +84,11 @@ _CONTATO_ANTERIOR = re.compile(
     r"|\boutr[oa]s? (corretor|corretora|imobiliaria)|\breprov"
 )
 MAX_MOTIVO_NA_PASSAGEM = 200
+# Pergunta 3 com as palavras do roteiro ou parecidas: "apenas em seu nome",
+# "juntar a renda com mais alguém".
+_PERGUNTA_3 = re.compile(
+    r"\b(apenas|so|somente) (em|no) seu nome\b|\bjuntar (a |sua )?renda com (mais alguem|outra pessoa|alguem)"
+)
 # Trecho entre parênteses, com o espaço antes ("a CNH (ou outro documento com foto)").
 _PARENTESE = re.compile(r"[ \t]*\([^()\n]*\)")
 
@@ -152,11 +160,19 @@ def respond(
     # Histórico inteiro, e não só o que vai para a IA: a 3ª pergunta de valor
     # conta as do começo da conversa.
     do_lead = [m.texto for m in history or () if m.autor == "lead"] + list(messages)
-    conversa = _conversar(cliente, _montar_chat(messages, history or (), limite), do_lead, messages)
+    ja_explicou = explicacao_enviada(history or ())
+    conversa = _conversar(cliente, _montar_chat(messages, history or (), limite), do_lead, messages, ja_explicou)
     extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
     if conversa.passagem is not None:
         return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
+    if conversa.explicacao:
+        return _explicacao(conversa.texto, history or (), extras)
     rascunho = normalizar_saida(conversa.texto)
+    if not ja_explicou and faz_pergunta_3(rascunho):
+        # A explicação é texto fixo: a da IA, com a pergunta 3, não sai.
+        print("Explicação: pergunta 3 sem a ferramenta, a sequência vai no lugar")
+        baloes = roteiro.explicacao()
+        return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
     sem_parenteses = tirar_parenteses(rascunho)
     if sem_parenteses != rascunho:
         # Só o fato: o trecho tirado é texto da IA sobre o lead.
@@ -175,6 +191,32 @@ def respond(
 
     baloes = separar_baloes(rascunho)
     return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
+
+
+def _explicacao(texto: str, history: Sequence[MensagemDaConversa], extras: dict[str, Any]) -> Turno:
+    """Balão da IA (resposta a uma pergunta do lead), se houver, e a explicação fixa.
+
+    O balão passa pelas mesmas regras de qualquer resposta: sem parêntese,
+    sem a pergunta 3 (que já fecha a explicação) e pelo check_outbound;
+    bloqueado, vai a ponte do rascunho bloqueado.
+    """
+    previa = tirar_parenteses(normalizar_saida(texto))
+    antes = [b for b in separar_baloes(previa) if not faz_pergunta_3(b)]
+    verificacao = check_outbound("\n\n".join(antes))
+    if not verificacao.allowed:
+        return _passagem(HandoffReason.BLOCKED_DRAFT, history, rule=verificacao.rule, **extras)
+    baloes = [*antes, *roteiro.explicacao()]
+    return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
+
+
+def explicacao_enviada(history: Sequence[MensagemDaConversa]) -> bool:
+    """A explicação já saiu nesta conversa (uma vez só)."""
+    return roteiro.explicacao_enviada([m.texto for m in history if m.autor == "agente"])
+
+
+def faz_pergunta_3(texto: str) -> bool:
+    """O texto pergunta se o financiamento é só no nome dele ou juntando renda (pergunta 3)."""
+    return bool(_PERGUNTA_3.search(_dobrar(texto)))
 
 
 def _abertura(history: Sequence[MensagemDaConversa], perfil: str | None, momento: datetime | None) -> Turno:
@@ -275,6 +317,10 @@ class _Conversa:
     # Rodadas de ferramentas que houve, inclusive a só de registro.
     rodadas: int = 0
     passagem: dict[str, str] | None = None
+    # explicar_programa válida: o turno acaba e vai a explicação fixa.
+    explicacao: bool = False
+    # A explicação já saiu na conversa: explicar_programa volta erro.
+    ja_explicou: bool = False
     lead: dict[str, Any] = field(default_factory=dict)
     # Linhas que consultar_documentos devolveu neste turno, sem repetir.
     documentos: list[str] = field(default_factory=list)
@@ -288,6 +334,7 @@ def _conversar(
     chat: list[dict[str, Any]],
     do_lead: Sequence[str | None] = (),
     novas: Sequence[str | None] = (),
+    ja_explicou: bool = False,
 ) -> _Conversa:
     """Chama a IA, executa as ferramentas que ela pedir e devolve o texto final.
 
@@ -298,11 +345,11 @@ def _conversar(
     LimiteDoProvedor e RespostaIncompleta sobem sem tratamento, como antes:
     quem chama (app/atendimento.py) registra e não responde.
     """
-    conversa = _Conversa(do_lead=do_lead, novas=novas)
+    conversa = _Conversa(do_lead=do_lead, novas=novas, ja_explicou=ja_explicou)
     # Rodadas que contam para MAX_RODADAS_FERRAMENTAS.
     contadas = 0
     so_de_registro = 0
-    while conversa.passagem is None:
+    while conversa.passagem is None and not conversa.explicacao:
         escolha = "auto" if contadas < MAX_RODADAS_FERRAMENTAS else "none"
         # As ferramentas vão mesmo com "none": há provedor que recusa mensagens
         # role "tool" num pedido sem tools.
@@ -329,6 +376,9 @@ def _conversar(
             resultado = _executar(chamada, conversa)
             chat.append({"role": "tool", "tool_call_id": chamada.id, "content": resultado})
             conversa.passagem = conversa.passagem or ferramentas.pedido_de_passagem(chamada.function.name, resultado)
+            conversa.explicacao = conversa.explicacao or ferramentas.pedido_de_explicacao(
+                chamada.function.name, resultado
+            )
     if conversa.nomes:
         # Só nomes e contagem: argumentos e resultados podem trazer dados do lead.
         print(f"Ferramentas: rodadas={conversa.rodadas} chamadas={','.join(conversa.nomes)}")
@@ -340,7 +390,14 @@ def _conversar(
 def _executar(chamada: Any, conversa: _Conversa) -> str:
     """Executa uma tool_call, anota o nome para o log e junta os dados do lead."""
     nome = chamada.function.name
-    resultado = ferramentas.executar(nome, chamada.function.arguments)
+    if nome == ferramentas.EXPLICAR_PROGRAMA and conversa.ja_explicou:
+        # Uma vez por conversa: o erro volta para a IA seguir o roteiro.
+        resultado = json.dumps(
+            {"erro": "a explicação já foi enviada nesta conversa: siga o roteiro da pergunta seguinte"},
+            ensure_ascii=False,
+        )
+    else:
+        resultado = ferramentas.executar(nome, chamada.function.arguments)
     pedido = ferramentas.pedido_de_passagem(nome, resultado)
     if pedido is not None and pedido["passagem"] == ferramentas.INSISTIU_EM_VALOR:
         # A IA passava na 1ª pergunta de valor; quem conta é o código. O erro

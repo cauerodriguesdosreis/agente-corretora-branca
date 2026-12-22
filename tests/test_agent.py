@@ -16,6 +16,7 @@ from app.agent import (
     abrir_lista,
     completar_lista,
     descrever,
+    faz_pergunta_3,
     fechar_lista,
     mensagem_de_sistema,
     normalizar_saida,
@@ -980,3 +981,81 @@ def test_motivo_da_passagem_sem_cpf_e_curto():
 def test_passagem_fora_da_pergunta_1_ou_sem_contato_anterior_nao_anota():
     assert respond(["tô com restrição no nome"], history=PERGUNTA_1, llm=IAFalsa()).lead is None
     assert respond(["já fiz análise e reprovou por restrição"], history=JA_CONVERSANDO, llm=IAFalsa()).lead is None
+
+
+
+# --- Explicação do programa --------------------------------------------------------
+
+
+def test_explicar_programa_encerra_o_turno_com_a_explicacao_sem_nova_chamada():
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao"}')))
+
+    turno = respond(["é meu primeiro contato"], history=PERGUNTA_1, llm=ia)
+
+    assert len(ia.chamadas) == 1
+    assert turno.baloes == roteiro.explicacao()
+    assert turno.lead == {"contato_anterior": False, "estagio": "primeiro_contato"}
+    assert turno.ferramentas == ["explicar_programa"]
+
+
+def test_balao_da_ia_antes_da_explicacao_sem_repetir_a_pergunta_3():
+    resposta = pede(
+        ("1", "explicar_programa", '{"contato_anterior": "sim", "motivo": "reprovou por renda"}'),
+        conteudo="Temos sim opção na Guido Caloi!\n\nHoje o seu interesse é apenas em seu nome?",
+    )
+
+    turno = respond(["já fiz análise, reprovou por renda. tem na Guido?"], history=PERGUNTA_1, llm=IAFalsa(resposta))
+
+    assert turno.baloes == ["Temos sim opção na Guido Caloi!", *roteiro.explicacao()]
+    assert turno.lead == {"contato_anterior": True, "motivo_contato_anterior": "reprovou por renda"}
+
+
+def test_balao_bloqueado_antes_da_explicacao_vira_passagem():
+    resposta = pede(("1", "explicar_programa", '{"contato_anterior": "nao"}'), conteudo="A parcela fica em 800 por mês")
+
+    turno = respond(["primeiro contato, quanto é a parcela?"], history=PERGUNTA_1, llm=IAFalsa(resposta))
+
+    assert turno.handoff is HandoffReason.BLOCKED_DRAFT
+    assert turno.rule == "installment_amount"
+
+
+def test_explicacao_ja_enviada_volta_erro_para_a_ia():
+    historico = [*PERGUNTA_1, Registro("lead", "primeiro"), *(Registro("agente", b) for b in roteiro.explicacao())]
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao"}')), "Você trabalha registrado ou é autônomo?")
+
+    turno = respond(["só no meu nome"], history=historico, llm=ia)
+
+    assert len(ia.chamadas) == 2
+    assert "já foi enviada" in ia.chamadas[1][-1]["content"]
+    assert turno.baloes == ["Você trabalha registrado ou é autônomo?"]
+
+
+def test_pergunta_3_sem_a_ferramenta_vira_a_explicacao(capsys):
+    ia = IAFalsa("Perfeito! O financiamento é pela Caixa.\n\nHoje o seu interesse é em financiamento apenas em seu nome?")
+
+    turno = respond(["é meu primeiro contato"], history=PERGUNTA_1, llm=ia)
+
+    assert turno.baloes == roteiro.explicacao()
+    assert "Explicação: pergunta 3 sem a ferramenta, a sequência vai no lugar" in capsys.readouterr().out
+
+
+def test_pergunta_3_depois_da_explicacao_fica_como_a_ia_escreveu():
+    historico = [*PERGUNTA_1, *(Registro("agente", b) for b in roteiro.explicacao())]
+    ia = IAFalsa("Desculpa, não entendi: é só no seu nome ou vai juntar a renda com mais alguém?")
+
+    turno = respond(["hã?"], history=historico, llm=ia)
+
+    assert turno.baloes == ["Desculpa, não entendi: é só no seu nome ou vai juntar a renda com mais alguém?"]
+
+
+@pytest.mark.parametrize(
+    "texto, pergunta",
+    [
+        ("Hoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?", True),
+        ("É só no seu nome?", True),
+        ("Dá pra juntar a renda de até 3 pessoas.", False),
+        ("Você trabalha registrado ou é autônomo?", False),
+    ],
+)
+def test_faz_pergunta_3(texto, pergunta):
+    assert faz_pergunta_3(texto) is pergunta

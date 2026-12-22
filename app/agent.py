@@ -15,6 +15,7 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
    Se a IA consultou os documentos e mandou a lista pela metade, o código
    troca a lista pela da ferramenta (completar_lista), sem nova chamada.
+   Lista sem frase de abertura ganha ABERTURA_DA_LISTA (abrir_lista).
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
    resposta final da IA ou a ponte fixa.
@@ -66,6 +67,8 @@ _ESPACO_NO_FIM_DA_LINHA = re.compile(r"[ \t]+$", re.MULTILINE)
 # Marcador que a IA põe antes do item ("- ", "• ", "1. ", "*"): fora da comparação.
 _MARCADOR_DE_ITEM = re.compile(r"^[\s\-–•*·]*(\d+[.)]\s*)?")
 CONSULTAR_DOCUMENTOS = "consultar_documentos"
+# Abertura do exemplo do sistema.md, para a lista não chegar ao lead sem contexto.
+ABERTURA_DA_LISTA = "Maravilha! Vou te passar o que é necessário:"
 
 
 class MensagemDaConversa(Protocol):
@@ -136,6 +139,7 @@ def respond(
         # Só o fato: a lista pode ter dado do lead (estado civil).
         print("Documentos: lista incompleta da IA trocada pela da ferramenta")
         rascunho = completo
+    rascunho = abrir_lista(rascunho, conversa.documentos)
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
@@ -296,28 +300,48 @@ def _nome_do_documento(linha: str) -> str:
     return _dobrar(linha.split(", ", 1)[0])
 
 
+def _itens_da_lista(linhas: Sequence[str], documentos: Sequence[str]) -> dict[int, str]:
+    """Índice de cada linha que é item da lista, com o nome do documento que casou.
+
+    Item é a linha que começa pelo nome de um documento, sem acento, maiúscula
+    nem marcador; vale o nome mais longo ("Certidão de casamento com a
+    averbação..." não conta como "Certidão de casamento").
+    """
+    nomes = sorted({_nome_do_documento(d) for d in documentos} - {""}, key=len, reverse=True)
+    achados: dict[int, str] = {}
+    for indice, linha in enumerate(linhas):
+        dobrada = _dobrar(linha)
+        nome = next((n for n in nomes if dobrada.startswith(n)), None)
+        if nome is not None:
+            achados[indice] = nome
+    return achados
+
+
+def abrir_lista(texto: str, documentos: Sequence[str]) -> str:
+    """Põe ABERTURA_DA_LISTA na linha de cima, no mesmo balão, se a resposta começa pela lista.
+
+    A IA às vezes mandava a lista direto em "RG/CPF ou CNH". Com texto antes
+    da lista, nada muda.
+    """
+    linhas = texto.split("\n")
+    primeira = next((i for i, linha in enumerate(linhas) if linha.strip()), None)
+    if primeira is None or primeira not in _itens_da_lista(linhas, documentos):
+        return texto
+    return "\n".join([*linhas[:primeira], ABERTURA_DA_LISTA, *linhas[primeira:]])
+
+
 def completar_lista(texto: str, documentos: Sequence[str]) -> str:
     """Troca a lista de documentos da IA pela da ferramenta, se faltou algum item.
 
     A IA às vezes deixa de fora as certidões, que valem para todo comprador.
-    Linha da resposta é item da lista quando começa pelo nome de um documento
-    (o mais longo que casar: "Certidão de casamento com a averbação..." não
-    conta como "Certidão de casamento"). Com algum item faltando, essas linhas
+    Item da lista como em _itens_da_lista. Com algum item faltando, essas linhas
     saem e a lista inteira entra no lugar da primeira, um documento por linha,
     como no exemplo do sistema.md. Sem nenhum item na resposta, nada muda: a
     IA consultou, mas resolveu perguntar antes (ex.: a pergunta 5 do CLT).
     """
-    nomes = sorted({_nome_do_documento(d) for d in documentos}, key=len, reverse=True)
-    if not nomes:
-        return texto
     linhas = texto.split("\n")
-    achados: dict[int, str] = {}
-    for indice, linha in enumerate(linhas):
-        dobrada = _dobrar(linha)
-        nome = next((n for n in nomes if n and dobrada.startswith(n)), None)
-        if nome is not None:
-            achados[indice] = nome
-    if not achados or set(achados.values()) == set(nomes):
+    achados = _itens_da_lista(linhas, documentos)
+    if not achados or set(achados.values()) == {_nome_do_documento(d) for d in documentos}:
         return texto
     primeira = min(achados)
     novas: list[str] = []

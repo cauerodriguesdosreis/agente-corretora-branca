@@ -8,10 +8,12 @@ from types import SimpleNamespace
 import pytest
 
 from app.agent import (
+    ABERTURA_DA_LISTA,
     APRESENTACAO,
     AVISO_DA_APRESENTACAO,
     MAX_RODADAS_FERRAMENTAS,
     PREFIXO_CORRETORA,
+    abrir_lista,
     completar_lista,
     descrever,
     mensagem_de_sistema,
@@ -171,6 +173,45 @@ def test_autonomo_continua_com_a_ia_e_recebe_a_lista(mensagem):
 
     assert turno.handoff is None
     assert turno.baloes == ["Maravilha!", lista]
+
+
+# Resposta real da IA (Groq) a um autônomo, em 22/12: a lista sem a frase de abertura.
+RESPOSTA_REAL_SEM_ABERTURA = (
+    "RG/CPF ou CNH\nTrês últimos extratos bancários\nComprovante de endereço\nE-mail\n"
+    "Certidão de casamento, se for casado no civil\n"
+    "Certidão de casamento com a averbação do divórcio, se for divorciado\n\n"
+    "Consegue me mandar por aqui mesmo?"
+)
+
+
+def test_lista_sem_abertura_ganha_a_frase_no_mesmo_balao():
+    lista = consultar_documentos("Autonomo")["lista"]
+    ia = IAFalsa(pede(("1", "consultar_documentos", '{"tipo_renda": "Autonomo"}')), RESPOSTA_REAL_SEM_ABERTURA)
+
+    turno = respond(["só no meu nome"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.baloes == [f"{ABERTURA_DA_LISTA}\n{lista}", "Consegue me mandar por aqui mesmo?"]
+    assert len(ia.chamadas) == 2
+
+
+def test_lista_com_texto_antes_fica_sem_abertura_nova():
+    lista = consultar_documentos("CLT")["lista"].splitlines()
+    na_mesma_linha = "Perfeito! Seguem os documentos:\n" + "\n".join(lista)
+    em_outro_balao = "Perfeito!\n\n" + "\n".join(lista)
+
+    assert abrir_lista(na_mesma_linha, lista) == na_mesma_linha
+    assert abrir_lista(em_outro_balao, lista) == em_outro_balao
+
+
+def test_abertura_so_no_turno_que_consultou_os_documentos():
+    # Sem consultar_documentos no turno, "RG/CPF ou CNH" no começo não é lista da ferramenta.
+    ia = IAFalsa("RG/CPF ou CNH serve, pode mandar por aqui!")
+
+    turno = respond(["serve a CNH?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.text == "RG/CPF ou CNH serve, pode mandar por aqui!"
+    assert abrir_lista("RG/CPF ou CNH", []) == "RG/CPF ou CNH"
+    assert abrir_lista("", ["RG/CPF ou CNH"]) == ""
 
 
 def test_lista_sem_as_certidoes_vira_a_lista_inteira_da_ferramenta(capsys):

@@ -42,9 +42,9 @@ async def lifespan(app: FastAPI):
     # inválido derruba: a conta de custo sairia errada sem ninguém ver.
     metricas.ler_precos()
     ycloud.ler_configuracao()
-    # Alerta é opcional, mas número errado derruba: a corretora acharia que
-    # está recebendo os alertas e não estaria.
-    alerta.ler_configuracao()
+    # Número errado derruba, e em produção a falta também: a corretora acharia
+    # que está recebendo os alertas e não estaria. Em teste, só o aviso no log.
+    alerta.conferir_na_subida()
     yield
 
 app = FastAPI(title="Agente Branca Corretora", lifespan=lifespan)

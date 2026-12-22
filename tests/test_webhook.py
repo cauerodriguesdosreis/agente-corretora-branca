@@ -175,6 +175,21 @@ def test_servidor_nao_sobe_sem_ia_ou_envio(monkeypatch, variavel, valor):
             pass
 
 
+@pytest.mark.parametrize("valor", [None, ""])
+def test_servidor_em_producao_nao_sobe_sem_alerta_numero(monkeypatch, valor):
+    # O nome errado no Render calava os alertas sem erro nenhum.
+    for nome, v in AMBIENTE_COMPLETO.items():
+        monkeypatch.setenv(nome, v)
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    if valor is None:
+        monkeypatch.delenv("ALERTA_NUMERO", raising=False)
+    else:
+        monkeypatch.setenv("ALERTA_NUMERO", valor)
+    with pytest.raises(RuntimeError, match="ALERTA_NUMERO"):
+        with TestClient(app):
+            pass
+
+
 def test_servidor_nao_sobe_sem_banco(monkeypatch):
     monkeypatch.setenv("YCLOUD_WEBHOOK_SECRET", SEGREDO)
     monkeypatch.delenv("DATABASE_URL", raising=False)

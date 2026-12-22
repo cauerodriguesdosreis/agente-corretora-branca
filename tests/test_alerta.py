@@ -231,3 +231,33 @@ async def test_visita_e_contato_anterior_cabem_na_variavel():
     variavel = modelo.enviados[0][2][2]
     assert variavel.endswith(f"Motivo: {motivo}")
     assert len(variavel) <= MAX_VARIAVEL
+
+
+
+# --- ALERTA_NUMERO na subida ------------------------------------------------------
+
+
+@pytest.mark.parametrize("ambiente", [{}, {"ALERTA_NUMERO": ""}, {"ALERTA_NUMERO": "   "}])
+def test_producao_sem_alerta_numero_derruba_a_subida(ambiente):
+    with pytest.raises(RuntimeError, match="ALERTA_NUMERO é obrigatório com AGENTE_MODO=producao"):
+        alerta.conferir_na_subida({"AGENTE_MODO": "producao", **ambiente})
+
+
+def test_producao_com_alerta_numero_sobe_sem_aviso(capsys):
+    config = alerta.conferir_na_subida({"AGENTE_MODO": "producao", "ALERTA_NUMERO": "+5511900000001"})
+
+    assert config.numero == "+5511900000001"
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("modo", ["teste", "observacao", ""])
+def test_teste_e_observacao_sem_alerta_numero_sobem_com_aviso(modo, capsys):
+    config = alerta.conferir_na_subida({"AGENTE_MODO": modo})
+
+    assert config.numero is None
+    assert "Aviso: ALERTA_NUMERO vazio, nenhum alerta de passagem vai sair" in capsys.readouterr().out
+
+
+def test_alerta_numero_fora_do_e164_derruba_tambem_em_producao():
+    with pytest.raises(RuntimeError, match="E.164"):
+        alerta.conferir_na_subida({"AGENTE_MODO": "producao", "ALERTA_NUMERO": "11900000001"})

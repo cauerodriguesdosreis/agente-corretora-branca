@@ -6,8 +6,9 @@ preferência do lead), para assumir sem ter
 que ler a conversa inteira. Se o lead já teve contato antes (visita, análise
 ou outro corretor), vai junto, com o motivo que ele contou.
 
-Variáveis de ambiente, opcionais, em E.164 (validadas na subida):
-- ALERTA_NUMERO: quem recebe o alerta. Vazia, nenhum alerta sai.
+Variáveis de ambiente em E.164 (validadas na subida):
+- ALERTA_NUMERO: quem recebe o alerta. Obrigatória com AGENTE_MODO=producao;
+  em teste e observacao, vazia, nenhum alerta sai e a subida avisa no log.
 - ALERTA_REMETENTE: número da YCloud que envia o alerta. Vazia, vale
   WHATSAPP_NUMERO_EMPRESA.
 
@@ -25,6 +26,7 @@ from dataclasses import dataclass
 
 from app import repositorio, ycloud
 from app.elegibilidade import mascarar
+from app.elegibilidade import ler_configuracao as ler_configuracao_do_modo
 from app.ycloud import E164
 
 # O que a corretora lê em cada motivo (valores de HandoffReason).
@@ -75,6 +77,21 @@ def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> ConfiguracaoA
     if remetente is None:
         remetente = (ambiente.get("WHATSAPP_NUMERO_EMPRESA") or "").strip() or None
     return ConfiguracaoAlerta(numero=numero, remetente=remetente)
+
+
+def conferir_na_subida(ambiente: Mapping[str, str] | None = None) -> ConfiguracaoAlerta:
+    """Valida o alerta na subida: em produção, sem ALERTA_NUMERO, derruba.
+
+    A variável já ficou com o nome errado no Render e nenhum alerta saía,
+    sem erro nenhum: em produção, passagem sem alerta deixa o lead parado.
+    Em teste e observação o alerta é opcional, mas a falta vai para o log.
+    """
+    config = ler_configuracao(ambiente)
+    if config.numero is None:
+        if ler_configuracao_do_modo(ambiente).modo == "producao":
+            raise RuntimeError("ALERTA_NUMERO é obrigatório com AGENTE_MODO=producao")
+        print("Aviso: ALERTA_NUMERO vazio, nenhum alerta de passagem vai sair")
+    return config
 
 
 def motivo_do_alerta(motivo: str, detalhe: dict[str, str] | None = None, contato: Contato = (None, None)) -> str:

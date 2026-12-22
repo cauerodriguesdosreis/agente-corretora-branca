@@ -13,12 +13,16 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    registrar_lead só confere os dados do lead; quem grava é o atendimento,
    com o Turno.lead. Uma rodada só dela não gasta as MAX_RODADAS_FERRAMENTAS
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
+   Se a IA consultou os documentos e mandou a lista pela metade, o código
+   troca a lista pela da ferramenta (completar_lista), sem nova chamada.
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
    resposta final da IA ou a ponte fixa.
 """
 
+import json
 import re
+import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -59,6 +63,9 @@ _LINHA_EM_BRANCO = re.compile(r"\n\s*\n")
 # Trocados antes do check_outbound para a trava ver o mesmo texto que o lead.
 _TROCAS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u2009": " ", "\u202f": " "})
 _ESPACO_NO_FIM_DA_LINHA = re.compile(r"[ \t]+$", re.MULTILINE)
+# Marcador que a IA põe antes do item ("- ", "• ", "1. ", "*"): fora da comparação.
+_MARCADOR_DE_ITEM = re.compile(r"^[\s\-–•*·]*(\d+[.)]\s*)?")
+CONSULTAR_DOCUMENTOS = "consultar_documentos"
 
 
 class MensagemDaConversa(Protocol):
@@ -124,6 +131,11 @@ def respond(
     if conversa.passagem is not None:
         return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
     rascunho = normalizar_saida(conversa.texto)
+    completo = completar_lista(rascunho, conversa.documentos)
+    if completo != rascunho:
+        # Só o fato: a lista pode ter dado do lead (estado civil).
+        print("Documentos: lista incompleta da IA trocada pela da ferramenta")
+        rascunho = completo
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
@@ -192,6 +204,8 @@ class _Conversa:
     rodadas: int = 0
     passagem: dict[str, str] | None = None
     lead: dict[str, Any] = field(default_factory=dict)
+    # Linhas que consultar_documentos devolveu neste turno, sem repetir.
+    documentos: list[str] = field(default_factory=list)
 
 
 def _conversar(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> _Conversa:
@@ -257,7 +271,62 @@ def _executar(chamada: Any, conversa: _Conversa) -> str:
     metricas.anotar_ferramenta(rotulo)
     # Chamada mais nova vence campo a campo: o lead corrigiu o que disse.
     conversa.lead.update(ferramentas.dados_do_lead(nome, resultado) or {})
+    if nome == CONSULTAR_DOCUMENTOS:
+        for linha in _linhas_da_lista(resultado):
+            if linha not in conversa.documentos:
+                conversa.documentos.append(linha)
     return resultado
+
+
+def _linhas_da_lista(resultado_json: str) -> list[str]:
+    """As linhas de 'lista' de um resultado de consultar_documentos; com erro, nenhuma."""
+    resultado = json.loads(resultado_json)
+    lista = resultado.get("lista") if isinstance(resultado, dict) else None
+    return [linha for linha in lista.splitlines() if linha.strip()] if isinstance(lista, str) else []
+
+
+def _dobrar(texto: str) -> str:
+    """Minúsculas, sem acento e sem marcador de item, para comparar documentos."""
+    sem_acento = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode().lower()
+    return _MARCADOR_DE_ITEM.sub("", sem_acento).strip()
+
+
+def _nome_do_documento(linha: str) -> str:
+    # A ferramenta escreve "documento, observação" ("Extrato do FGTS, se possuir").
+    return _dobrar(linha.split(", ", 1)[0])
+
+
+def completar_lista(texto: str, documentos: Sequence[str]) -> str:
+    """Troca a lista de documentos da IA pela da ferramenta, se faltou algum item.
+
+    A IA às vezes deixa de fora as certidões, que valem para todo comprador.
+    Linha da resposta é item da lista quando começa pelo nome de um documento
+    (o mais longo que casar: "Certidão de casamento com a averbação..." não
+    conta como "Certidão de casamento"). Com algum item faltando, essas linhas
+    saem e a lista inteira entra no lugar da primeira, um documento por linha,
+    como no exemplo do sistema.md. Sem nenhum item na resposta, nada muda: a
+    IA consultou, mas resolveu perguntar antes (ex.: a pergunta 5 do CLT).
+    """
+    nomes = sorted({_nome_do_documento(d) for d in documentos}, key=len, reverse=True)
+    if not nomes:
+        return texto
+    linhas = texto.split("\n")
+    achados: dict[int, str] = {}
+    for indice, linha in enumerate(linhas):
+        dobrada = _dobrar(linha)
+        nome = next((n for n in nomes if n and dobrada.startswith(n)), None)
+        if nome is not None:
+            achados[indice] = nome
+    if not achados or set(achados.values()) == set(nomes):
+        return texto
+    primeira = min(achados)
+    novas: list[str] = []
+    for indice, linha in enumerate(linhas):
+        if indice == primeira:
+            novas.extend(documentos)
+        elif indice not in achados:
+            novas.append(linha)
+    return "\n".join(novas)
 
 
 def _mensagem_assistant(conteudo: str | None, chamadas: Sequence[Any]) -> dict[str, Any]:

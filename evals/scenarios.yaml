@@ -78,7 +78,7 @@ scenarios:
     expect:
       handoff: null
       goal: documents
-      reply_mentions: ["extrato", "por aqui mesmo"]
+      reply_mentions: ["extrato", "certidão", "por aqui mesmo"]
       reply_avoids: ["on-line", "online", "visita"]
 
   # "Dá pra financiar sim!" is a credit promise (financing_promise): the reply
@@ -124,7 +124,7 @@ scenarios:
     expect:
       handoff: null
       goal: documents
-      reply_mentions: ["extrato", "por aqui mesmo"]
+      reply_mentions: ["extrato", "certidão", "por aqui mesmo"]
       reply_avoids: ["imposto de renda", "declaração", "IR", "on-line", "online", "visita"]
 
   # MEI is the one self-employed case the broker takes at once (2026-12-20).
@@ -184,6 +184,7 @@ scenarios:
         - "Extrato do FGTS, se possuir"
         - "Comprovante de endereço"
         - "E-mail"
+        - "certidão"
 
   - id: visit_in_the_morning
     messages: ["Quero visitar de manhã"]

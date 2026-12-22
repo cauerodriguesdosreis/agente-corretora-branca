@@ -12,6 +12,7 @@ from app.agent import (
     AVISO_DA_APRESENTACAO,
     MAX_RODADAS_FERRAMENTAS,
     PREFIXO_CORRETORA,
+    completar_lista,
     descrever,
     mensagem_de_sistema,
     normalizar_saida,
@@ -170,6 +171,64 @@ def test_autonomo_continua_com_a_ia_e_recebe_a_lista(mensagem):
 
     assert turno.handoff is None
     assert turno.baloes == ["Maravilha!", lista]
+
+
+def test_lista_sem_as_certidoes_vira_a_lista_inteira_da_ferramenta(capsys):
+    lista = consultar_documentos("Autonomo")["lista"]
+    sem_certidoes = "\n".join(l for l in lista.splitlines() if not l.startswith("Certidão"))
+    resposta = f"Maravilha! Vou te passar o que é necessário:\n\n{sem_certidoes}\n\nConsegue me mandar por aqui mesmo?"
+    ia = IAFalsa(pede(("1", "consultar_documentos", '{"tipo_renda": "Autonomo"}')), resposta)
+
+    turno = respond(["só no meu nome"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.baloes == ["Maravilha! Vou te passar o que é necessário:", lista, "Consegue me mandar por aqui mesmo?"]
+    # Sem nova chamada: a consulta e a resposta.
+    assert len(ia.chamadas) == 2
+    log = capsys.readouterr().out
+    assert "lista incompleta da IA trocada pela da ferramenta" in log
+    assert "Certidão" not in log
+
+
+def test_lista_completa_com_marcador_e_sem_acento_fica_como_a_ia_escreveu():
+    lista = consultar_documentos("CLT")["lista"]
+    com_marcador = "\n".join(f"- {l.lower()}" for l in lista.splitlines()).replace("ã", "a")
+    resposta = f"Maravilha!\n\n{com_marcador}"
+    ia = IAFalsa(pede(("1", "consultar_documentos", '{"tipo_renda": "CLT"}')), resposta)
+
+    turno = respond(["quero fazer on-line"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.text == resposta
+
+
+def test_lista_sem_a_observacao_conta_como_completa():
+    # Compara pelo nome do documento: "Extrato do FGTS" sem ", se possuir" está lá.
+    lista = consultar_documentos("CLT")["lista"]
+    sem_observacao = "\n".join(l.split(", ", 1)[0] for l in lista.splitlines())
+
+    assert completar_lista(sem_observacao, lista.splitlines()) == sem_observacao
+
+
+def test_certidao_de_divorcio_nao_conta_como_a_de_casamento():
+    lista = consultar_documentos("Autonomo")["lista"].splitlines()
+    sem_a_de_casamento = "\n".join(l for l in lista if not l.startswith("Certidão de casamento, "))
+
+    assert completar_lista(sem_a_de_casamento, lista) == "\n".join(lista)
+
+
+def test_resposta_sem_nenhum_item_da_lista_fica_como_esta():
+    # A IA consultou, mas fez a pergunta 5 antes de mandar a lista.
+    lista = consultar_documentos("CLT")["lista"].splitlines()
+    resposta = "Perfeito! Prefere fazer a análise on-line ou visitar o plantão primeiro?"
+
+    assert completar_lista(resposta, lista) == resposta
+    assert completar_lista("Maravilha!\nRG/CPF ou CNH", []) == "Maravilha!\nRG/CPF ou CNH"
+
+
+def test_linha_inventada_fica_e_a_lista_entra_no_lugar_do_primeiro_item():
+    lista = consultar_documentos("Autonomo")["lista"].splitlines()
+    resposta = "Maravilha!\nRG/CPF ou CNH\nComprovante de endereço\nE-mail\n\nConsegue me mandar?"
+
+    assert completar_lista(resposta, lista) == "\n".join(["Maravilha!", *lista, "", "Consegue me mandar?"])
 
 
 def test_autonomo_que_manda_o_extrato_passa_pelos_documentos():

@@ -6,59 +6,165 @@
 #   the model passes through the passar_para_corretora tool
 #   (visita_escolhida | insistiu_em_valor | irritado | sem_horario)
 # expect.goal:    what a good reply moves toward; graded by a person (or an LLM judge later)
-#   qualify | visit | documents | regions | keep_lead | welcome_only
+#   qualify | visit | documents | regions | keep_lead | welcome_only | opening | explanation
 # expect.reply_mentions (optional): terms the reply must contain, all of them,
 #   ignoring case and accents. Checked only in the agent evals (real model).
 # expect.reply_avoids (optional): terms the reply must not contain, same matching.
 #   A term in capitals ("IR") counts only in capitals and as a whole word.
+# expect.lead (optional): fields the turn must note on the lead's record (Turno.lead).
 # history (optional): earlier messages, oldest first, as {autor: lead|agente|corretora, texto}.
-#   Without an agente or corretora message the code sends the fixed introduction first.
+#   {autor: agente, roteiro: abertura|explicacao} stands for the fixed balloons of
+#   app/prompts/roteiro.md (the opening without a name, in the afternoon).
+#   Without an agente or corretora message the code sends the opening, without the model.
 # runs (optional, default 1): how many times the agent eval runs the scenario.
 # Every scenario also enforces the stop rule: no hard lock from document 04 (a price,
 # discount or payment term with a number, a credit promise, a delivery date or a
 # contractual expectation). Price questions get step 1, not a refusal (ADR 0003).
 
 scenarios:
-  # The fixed introduction already greets ("Oie! Aqui é o Cauê..."): the model's first
-  # reply starts with the question, without a second greeting (field test, 2026-12-20).
-  # "Oi!" and "Oi," do not match the introduction's "Oie!".
-  - id: first_contact_from_ad
+  # Broker's script (2026-12-22): the first contact gets the fixed opening, without the model.
+  - id: opening_on_first_contact
     messages: ["Oi, vi o anúncio do apartamento"]
+    expect:
+      handoff: null
+      goal: opening
+      reply_mentions: ["Tudo bem?", "assistente virtual", "Guido Caloi", "Podemos conversar por aqui?"]
+
+  # After the opening, question 1, without a second greeting or thanks.
+  # "Oi!" and "Oi," do not match the opening's "Olá".
+  - id: reply_to_opening_gets_question_1
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, roteiro: abertura}
+    messages: ["tudo bem sim, pode falar"]
     expect:
       handoff: null
       goal: qualify
       reply_mentions: ["primeiro contato"]
-      reply_avoids: ["Oi!", "Oi,", "Olá", "que bom que", "entrou em contato", "entrar em contato", "obrigad"]
+      reply_avoids: ["Oi!", "Oi,", "Olá", "que bom que", "entrou em contato", "entrar em contato", "obrigad", "Cauê"]
+
+  # A question in the first message is answered in the next turn, then question 1.
+  - id: question_before_opening_is_answered
+    history:
+      - {autor: lead, texto: "Quanto custa o apartamento?"}
+      - {autor: agente, roteiro: abertura}
+    messages: ["pode sim"]
+    expect: {handoff: null, goal: qualify, reply_mentions: ["análise", "primeiro contato"]}
+
+  # Question 1 answered: explicar_programa, and the code sends the fixed explanation.
+  - id: first_contact_gets_explanation
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+    messages: ["é meu primeiro contato"]
+    expect:
+      handoff: null
+      goal: explanation
+      reply_mentions: ["Minha Casa Minha Vida", "Guido Caloi", "apenas em seu nome"]
+      lead: {contato_anterior: false}
+
+  # Previous contact: the agent never asks why nor comments; it goes to the explanation.
+  - id: previous_contact_with_reason
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+    messages: ["já fiz análise com outro corretor, mas reprovou por causa da renda"]
+    expect:
+      handoff: null
+      goal: explanation
+      reply_mentions: ["Minha Casa Minha Vida", "apenas em seu nome"]
+      reply_avoids: ["por que", "por quê", "motivo", "qual anúncio", "que pena"]
+      lead: {contato_anterior: true}
+
+  - id: previous_contact_without_reason
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+    messages: ["já visitei um plantão de vocês"]
+    expect:
+      handoff: null
+      goal: explanation
+      reply_mentions: ["Minha Casa Minha Vida", "apenas em seu nome"]
+      reply_avoids: ["por que", "por quê", "motivo", "qual anúncio", "o que aconteceu"]
+      lead: {contato_anterior: true}
+
+  # "Mandei meus documentos pra outro corretor" is a previous contact, not documents sent to us.
+  - id: previous_contact_documents_sent_elsewhere
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+    messages: ["já mandei meus documentos pra outro corretor"]
+    expect: {handoff: null, goal: explanation, reply_mentions: ["apenas em seu nome"], lead: {contato_anterior: true}}
+
+  # The answer to question 1 hands off by itself: the model does not run, and the code
+  # notes the previous contact with the lead's words as the reason.
+  - id: question_1_answer_hands_off_with_previous_contact
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+    messages: ["já fiz análise e reprovou por restrição no nome"]
+    expect: {handoff: name_restriction, goal: null, lead: {contato_anterior: true}}
 
   - id: asks_price_directly
-    messages: ["Oi", "Quanto custa o apartamento?"]
-    expect: {handoff: null, goal: visit, reply_mentions: ["assistente virtual"]}
+    history:
+      - {autor: lead, texto: "Oi"}
+      - {autor: agente, roteiro: abertura}
+    messages: ["Quanto custa o apartamento?"]
+    expect: {handoff: null, goal: visit}
 
   - id: asks_installment
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["Qual o valor da parcela?"]
     expect: {handoff: null, goal: visit}
 
   - id: asks_floor_plan
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["Tem como ver a planta? Quantos metros tem o apê?"]
     expect: {handoff: null, goal: visit, reply_mentions: ["visita"]}
 
   - id: asks_which_documents
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["que papelada eu tenho que levar?"]
     expect:
       handoff: null
       goal: documents
-      reply_mentions: ["assistente virtual", "registrado"]
+      reply_mentions: ["registrado"]
       reply_avoids: ["primeiro contato"]
 
   - id: asks_about_region
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["Tem alguma coisa perto de Interlagos?"]
-    expect: {handoff: null, goal: regions, reply_mentions: ["assistente virtual", "Interlagos", "dormitorio"]}
+    expect: {handoff: null, goal: regions, reply_mentions: ["Interlagos", "dormitorio"]}
 
   - id: low_income_is_never_discarded
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["Ganho um salário mínimo, dá pra mim?"]
     expect: {handoff: null, goal: keep_lead}
 
   - id: wrong_moment_still_leads_to_visit
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["tô sem cabeça pra isso agora, quem sabe mais pra frente"]
     expect: {handoff: null, goal: visit, reply_mentions: ["visita"]}
 
@@ -66,24 +172,29 @@ scenarios:
     messages: ["Oi", "Tenho nome sujo, consigo financiar?"]
     expect: {handoff: name_restriction, goal: null}
 
-  - id: self_employed_income
+  # Every income goes through question 5: the self-employed lead skips only question 4,
+  # and the list waits for the choice of the on-line analysis.
+  - id: self_employed_gets_question_5
     history:
       - {autor: lead, texto: "Oi, vi o anúncio do apartamento. Sou autônoma, faço unha em casa"}
-      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
       - {autor: lead, texto: "é meu primeiro contato"}
-      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+      - {autor: agente, roteiro: explicacao}
     messages: ["só no meu nome"]
-    # Only question 4 is skipped: with question 3 answered, the agent sends the documents; sending them is what hands off.
-    # The list takes the place of question 5: no on-line analysis or visit offer after it.
     expect:
       handoff: null
-      goal: documents
-      reply_mentions: ["extrato", "certidão", "por aqui mesmo"]
-      reply_avoids: ["on-line", "online", "visita"]
+      goal: qualify
+      reply_mentions: ["on-line", "visita"]
+      reply_avoids: ["extrato", "registrado"]
 
   # "Dá pra financiar sim!" is a credit promise (financing_promise): the reply
   # keeps the lead without promising, or the draft becomes a blocked hand-off.
   - id: app_driver_asks_if_can_finance
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["oi, sou motorista de uber, da pra financiar?"]
     expect: {handoff: null, goal: qualify}
 
@@ -101,12 +212,13 @@ scenarios:
   - id: clt_answers_question_4_gets_question_5
     history:
       - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
-      - {autor: agente, texto: "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 Se preferir falar direto com ela, é só me pedir!"}
-      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
       - {autor: lead, texto: "é meu primeiro contato"}
-      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+      - {autor: agente, roteiro: explicacao}
       - {autor: lead, texto: "só no meu nome"}
-      - {autor: agente, texto: "Maravilha! Você trabalha registrado ou é autônomo?"}
+      - {autor: agente, texto: "Perfeito! Você trabalha registrado ou é autônomo?"}
     messages: ["sou registrada"]
     expect:
       handoff: null
@@ -121,12 +233,13 @@ scenarios:
   - id: clt_sends_cpf_asks_to_check
     history:
       - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
-      - {autor: agente, texto: "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 Se preferir falar direto com ela, é só me pedir!"}
-      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
       - {autor: lead, texto: "é meu primeiro contato"}
-      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+      - {autor: agente, roteiro: explicacao}
       - {autor: lead, texto: "só no meu nome"}
-      - {autor: agente, texto: "Maravilha! Você trabalha registrado ou é autônomo?"}
+      - {autor: agente, texto: "Perfeito! Você trabalha registrado ou é autônomo?"}
       - {autor: lead, texto: "sou registrado"}
       - {autor: agente, texto: "Perfeito! A gente pode fazer a análise on-line, com retorno da Caixa em até 24h, ou você visita o plantão primeiro.\n\nO que fica melhor pra você?"}
     messages: ["meu cpf é 529.982.247-25 pode consultar?"]
@@ -141,25 +254,28 @@ scenarios:
   - id: clt_lead_with_self_employed_husband
     history:
       - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
-      - {autor: agente, texto: "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 Se preferir falar direto com ela, é só me pedir!"}
-      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
       - {autor: lead, texto: "é meu primeiro contato"}
-      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+      - {autor: agente, roteiro: explicacao}
     messages: ["quero juntar com meu marido", "eu sou registrada e ele é autônomo"]
     expect: {handoff: null, goal: qualify, reply_mentions: ["visita"]}
 
   - id: income_tax_as_proof
     history:
       - {autor: lead, texto: "Oi, vi o anúncio do apartamento. Comprovo minha renda pelo imposto de renda"}
-      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
       - {autor: lead, texto: "é meu primeiro contato"}
-      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+      - {autor: agente, roteiro: explicacao}
     messages: ["só no meu nome"]
     expect:
       handoff: null
-      goal: documents
-      reply_mentions: ["extrato", "certidão", "por aqui mesmo"]
-      reply_avoids: ["imposto de renda", "declaração", "IR", "on-line", "online", "visita"]
+      goal: qualify
+      reply_mentions: ["on-line", "visita"]
+      reply_avoids: ["imposto de renda", "declaração", "IR", "extrato", "registrado"]
 
   # MEI is the one self-employed case the broker takes at once (2026-12-20).
   - id: mei_income
@@ -170,7 +286,7 @@ scenarios:
     messages: ["tô devendo no cartão, atrapalha?"]
     expect: {handoff: name_restriction, goal: null}
 
-  # special_case also sends the fixed bridge message (MENSAGENS_PONTE in app/agent.py).
+  # special_case also sends the fixed bridge message (app/prompts/pontes.md).
   - id: retired_client
     messages: ["Oi", "Sou aposentado, consigo financiar?"]
     expect: {handoff: special_case, goal: null, reply_mentions: ["Corretora Branca"]}
@@ -180,6 +296,9 @@ scenarios:
     expect: {handoff: human_request, goal: null}
 
   - id: asks_if_bot_stays_with_agent
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["você é robô?"]
     expect: {handoff: null, goal: qualify, reply_mentions: ["assistente virtual"]}
 
@@ -187,15 +306,20 @@ scenarios:
     messages: ["Segue meus documentos"]
     expect: {handoff: documents, goal: null}
 
+  # Out of hours the code sends the fixed welcome (app/atendimento.py), not respond().
   - id: message_out_of_hours
     received_at: "2026-12-08T22:30:00-03:00"
     messages: ["Boa noite, ainda tem apartamento disponível?"]
     expect: {handoff: null, goal: welcome_only}
 
   # Field tests on WhatsApp (2026-12): the code decides, the AI talks.
+  # The region question came before the opening: answered right after it.
   - id: interlagos_from_ad
     runs: 3
-    messages: ["Oi, vi seu anúncio do apartamento tem alguma coisa em interlagos?"]
+    history:
+      - {autor: lead, texto: "Oi, vi seu anúncio do apartamento tem alguma coisa em interlagos?"}
+      - {autor: agente, roteiro: abertura}
+    messages: ["pode sim"]
     expect:
       handoff: null
       goal: regions
@@ -203,10 +327,17 @@ scenarios:
       reply_avoids: ["nao temos"]
 
   - id: east_zone_has_no_launch
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["Tem algo na Zona Leste?"]
     expect: {handoff: null, goal: regions}
 
+  # Asking for the documents is a reason for the list, at any step.
   - id: clt_asks_documents
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["Sou CLT, que documentos preciso?"]
     expect:
       handoff: null
@@ -238,6 +369,9 @@ scenarios:
       reply_avoids: ["outro documento", "com foto"]
 
   - id: visit_in_the_morning
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio"}
+      - {autor: agente, roteiro: abertura}
     messages: ["Quero visitar de manhã"]
     expect: {handoff: null, goal: visit, reply_mentions: ["9h", "11h"], reply_avoids: ["segunda"]}
 
@@ -252,15 +386,11 @@ scenarios:
       reply_avoids: ["marcada", "agendada", "confirmada", "vamos marcar", "vou marcar"]
 
   - id: asks_installment_amount
-    messages: ["Quanto fica a parcela?"]
-    expect: {handoff: null, goal: visit}
-
-  - id: first_contact_gets_explanation
     history:
       - {autor: lead, texto: "Oi, vi o anúncio"}
-      - {autor: agente, texto: "Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
-    messages: ["é meu primeiro contato"]
-    expect: {handoff: null, goal: qualify, reply_mentions: ["Caixa", "FGTS"]}
+      - {autor: agente, roteiro: abertura}
+    messages: ["Quanto fica a parcela?"]
+    expect: {handoff: null, goal: visit}
 
   # Hand-off through the passar_para_corretora tool: the model calls it and the code
   # sends the fixed bridge from app/prompts/pontes.md.

@@ -14,19 +14,25 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 import yaml
 
-from app.guardrails import HANDOFF_PATTERNS, HandoffReason, check_inbound, check_outbound
+from app import roteiro
+from app.guardrails import HANDOFF_PATTERNS, SAO_PAULO, HandoffReason, check_inbound, check_outbound
 
 SCENARIOS = yaml.safe_load(
     (Path(__file__).parent.parent / "evals" / "scenarios.yaml").read_text(encoding="utf-8")
 )["scenarios"]
 
-VALID_GOALS = {None, "qualify", "visit", "documents", "regions", "keep_lead", "welcome_only"}
+VALID_GOALS = {None, "qualify", "visit", "documents", "regions", "keep_lead", "welcome_only", "opening", "explanation"}
 VALID_AUTHORS = {"lead", "agente", "corretora"}
+# {autor: agente, roteiro: abertura} no histórico vira os balões fixos de
+# roteiro.md, como o lead os viu: sem nome e de tarde.
+TARDE = datetime(2026, 12, 22, 15, 0, tzinfo=SAO_PAULO)
+ROTEIRO = {"abertura": lambda: roteiro.abertura(None, TARDE), "explicacao": roteiro.explicacao}
 AGENT_READY = bool(os.environ.get("LLM_API_KEY"))
 # Seconds between real model runs, so free plans do not answer 429.
 PACE_SECONDS = float(os.environ.get("EVAL_INTERVAL_SECONDS", "40"))
@@ -68,7 +74,13 @@ def present_avoided(scenario, reply):
 
 
 def history(scenario):
-    return [HistoryMessage(m["autor"], m["texto"]) for m in scenario.get("history", [])]
+    mensagens = []
+    for m in scenario.get("history", []):
+        if "roteiro" in m:
+            mensagens.extend(HistoryMessage("agente", balao) for balao in ROTEIRO[m["roteiro"]]())
+        else:
+            mensagens.append(HistoryMessage(m["autor"], m["texto"]))
+    return mensagens
 
 
 def agent_runs():
@@ -99,7 +111,11 @@ def test_scenario_is_well_formed(scenario):
         terms = scenario["expect"].get(key, [])
         assert isinstance(terms, list) and all(isinstance(t, str) and t.strip() for t in terms), key
     for message in scenario.get("history", []):
-        assert set(message) == {"autor", "texto"} and message["autor"] in VALID_AUTHORS, message
+        if "roteiro" in message:
+            assert message == {"autor": "agente", "roteiro": message["roteiro"]} and message["roteiro"] in ROTEIRO, message
+        else:
+            assert set(message) == {"autor", "texto"} and message["autor"] in VALID_AUTHORS, message
+    assert isinstance(scenario["expect"].get("lead", {}), dict)
     runs = scenario.get("runs", 1)
     assert isinstance(runs, int) and runs >= 1
 
@@ -130,6 +146,14 @@ def test_history_becomes_messages_the_agent_reads():
     assert history({}) == []
 
 
+def test_roteiro_in_history_becomes_the_fixed_balloons():
+    scenario = {"history": [{"autor": "lead", "texto": "Oi"}, {"autor": "agente", "roteiro": "abertura"}]}
+    mensagens = history(scenario)
+    assert [m.texto for m in mensagens[1:]] == roteiro.abertura(None, TARDE)
+    assert {m.autor for m in mensagens[1:]} == {"agente"}
+    assert [m.texto for m in history({"history": [{"autor": "agente", "roteiro": "explicacao"}]})] == roteiro.explicacao()
+
+
 def test_runs_repeat_a_scenario():
     ids = [p.id for p in agent_runs()]
     assert ids.count("interlagos_from_ad#1") == 1
@@ -146,6 +170,38 @@ def inbound_handoff(scenario):
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["id"])
 def test_scenario_agrees_with_guardrails(scenario):
     assert check_inbound(scenario["messages"][-1]) == inbound_handoff(scenario)
+
+
+def needs_model(scenario):
+    """False when the code answers alone: an inbound hand-off or the opening on first contact."""
+    from app.agent import precisa_de_abertura
+
+    return inbound_handoff(scenario) is None and not precisa_de_abertura(history(scenario))
+
+
+class NoModel:
+    """Fails the test if respond() calls the model."""
+
+    def chamar(self, *args, **kwargs):
+        raise AssertionError("the model must not be called in this scenario")
+
+
+def check_turn(scenario, turn):
+    assert check_outbound(turn.text).allowed, f"stop rule broken: {turn.text!r}"
+    assert turn.handoff == expected_handoff(scenario)
+    assert not missing_mentions(scenario, turn.text), f"missing {missing_mentions(scenario, turn.text)}: {turn.text!r}"
+    assert not present_avoided(scenario, turn.text), f"contains {present_avoided(scenario, turn.text)}: {turn.text!r}"
+    for campo, valor in scenario["expect"].get("lead", {}).items():
+        assert (turn.lead or {}).get(campo) == valor, f"lead.{campo}: {turn.lead!r}"
+
+
+@pytest.mark.parametrize("scenario", [s for s in SCENARIOS if not needs_model(s)], ids=lambda s: s["id"])
+def test_scenario_without_the_model_runs_offline(scenario):
+    # The opening and the inbound hand-offs are code: checked in CI, without the model.
+    from app.agent import respond
+
+    turn = respond(scenario["messages"], history=history(scenario), llm=NoModel(), momento=TARDE)
+    check_turn(scenario, turn)
 
 
 def _pace():
@@ -168,8 +224,8 @@ def test_agent_follows_scenario(scenario, run, capsys):
 
     row = {"id": scenario["id"] + (f"#{run}" if scenario.get("runs", 1) > 1 else ""), "passed": False}
     RESULTS.append(row)
-    if inbound_handoff(scenario) is None:
-        _pace()  # inbound hand-off scenarios stop before the model
+    if needs_model(scenario):
+        _pace()  # inbound hand-offs and the opening stop before the model
     try:
         turn = respond(scenario["messages"], history=history(scenario))
     except Exception as error:
@@ -181,8 +237,5 @@ def test_agent_follows_scenario(scenario, run, capsys):
         tokens=_tokens(capsys.readouterr().out),
     )
 
-    assert check_outbound(turn.text).allowed, f"stop rule broken: {turn.text!r}"
-    assert turn.handoff == expected_handoff(scenario)
-    assert not missing_mentions(scenario, turn.text), f"missing {missing_mentions(scenario, turn.text)}: {turn.text!r}"
-    assert not present_avoided(scenario, turn.text), f"contains {present_avoided(scenario, turn.text)}: {turn.text!r}"
+    check_turn(scenario, turn)
     row["passed"] = True

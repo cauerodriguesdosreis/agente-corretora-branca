@@ -17,6 +17,7 @@ from app.agent import (
     completar_lista,
     descrever,
     faz_pergunta_3,
+    textos_do_lead_que_contam,
     fechar_lista,
     mensagem_de_sistema,
     normalizar_saida,
@@ -606,6 +607,84 @@ def test_insistiu_em_valor_na_segunda_pergunta_com_recusa_dos_caminhos_passa():
     turno = respond(["não quero nada disso, só quero saber o preço"], history=historico, llm=ia)
 
     assert turno.handoff is HandoffReason.INSISTED_ON_PRICE
+
+
+# Roteiro da corretora: a pergunta de valor feita antes da abertura ainda não
+# teve resposta e não conta; a feita depois dela é a 1ª.
+VALOR_ANTES_DA_ABERTURA = [
+    Registro("lead", "qual o valor?"),
+    *(Registro("agente", b) for b in roteiro.abertura(None, datetime(2026, 12, 22, 15, tzinfo=SAO_PAULO))),
+]
+PASSO_1 = "Depende do que a Caixa aprovar pro seu perfil. Prefere análise on-line ou visita?"
+PASSO_2 = "Entendo! Te mando a lista de documentos ou dois horários de visita?"
+
+
+def _insiste(mensagem, historico):
+    ia = IAFalsa(pede(("1", "passar_para_corretora", INSISTIU)), "Depende da análise da Caixa!")
+    return respond([mensagem], history=historico, llm=ia), ia
+
+
+def test_valor_antes_da_abertura_nao_conta_e_a_seguinte_e_a_1a():
+    turno, ia = _insiste("podemos, mas quanto fica?", VALOR_ANTES_DA_ABERTURA)
+
+    assert turno.handoff is None
+    assert "1ª pergunta de valor" in json.loads(ia.chamadas[1][-1]["content"])["erro"]
+
+
+def test_valor_antes_da_abertura_a_2a_depois_dela_nao_passa():
+    historico = [*VALOR_ANTES_DA_ABERTURA, Registro("lead", "podemos, mas quanto fica?"), Registro("agente", PASSO_1)]
+
+    turno, ia = _insiste("mas mais ou menos, qual o valor?", historico)
+
+    assert turno.handoff is None
+    assert "2ª pergunta de valor" in json.loads(ia.chamadas[1][-1]["content"])["erro"]
+
+
+def test_valor_antes_da_abertura_a_3a_depois_dela_passa():
+    historico = [
+        *VALOR_ANTES_DA_ABERTURA,
+        Registro("lead", "podemos, mas quanto fica?"),
+        Registro("agente", PASSO_1),
+        Registro("lead", "mas mais ou menos, qual o valor?"),
+        Registro("agente", PASSO_2),
+    ]
+
+    turno, ia = _insiste("só quero saber o preço", historico)
+
+    assert len(ia.chamadas) == 1
+    assert turno.handoff is HandoffReason.INSISTED_ON_PRICE
+
+
+def test_valor_antes_da_abertura_recusa_dos_caminhos_na_2a_passa():
+    historico = [*VALOR_ANTES_DA_ABERTURA, Registro("lead", "podemos, mas quanto fica?"), Registro("agente", PASSO_1)]
+
+    turno, _ = _insiste("não quero nada disso, só quero saber o preço", historico)
+
+    assert turno.handoff is HandoffReason.INSISTED_ON_PRICE
+
+
+def test_valor_antes_da_abertura_da_manha_tambem_nao_conta():
+    manha = datetime(2026, 12, 22, 9, tzinfo=SAO_PAULO)
+    historico = [
+        Registro("lead", "qual o valor?"),
+        Registro("agente", BOAS_VINDAS),
+        *(Registro("agente", b) for b in roteiro.abertura(None, manha, depois_da_boas_vindas=True)),
+    ]
+
+    turno, ia = _insiste("pode, quanto é a parcela?", historico)
+
+    assert turno.handoff is None
+    assert "1ª pergunta de valor" in json.loads(ia.chamadas[1][-1]["content"])["erro"]
+
+
+def test_textos_do_lead_que_contam_sem_abertura_conta_tudo():
+    assert textos_do_lead_que_contam(DUAS_PERGUNTAS_DE_VALOR, ["e o preço?"]) == [
+        "Oi",
+        "qual o valor do apartamento?",
+        "mas mais ou menos quanto fica?",
+        "e o preço?",
+    ]
+    assert textos_do_lead_que_contam(VALOR_ANTES_DA_ABERTURA, ["quanto fica?"]) == ["quanto fica?"]
 
 
 def test_irritado_passa_sem_contar_perguntas_de_valor():

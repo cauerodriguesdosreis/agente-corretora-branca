@@ -157,9 +157,7 @@ def respond(
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
-    # Histórico inteiro, e não só o que vai para a IA: a 3ª pergunta de valor
-    # conta as do começo da conversa.
-    do_lead = [m.texto for m in history or () if m.autor == "lead"] + list(messages)
+    do_lead = textos_do_lead_que_contam(history or (), messages)
     ja_explicou = explicacao_enviada(history or ())
     conversa = _conversar(cliente, _montar_chat(messages, history or (), limite), do_lead, messages, ja_explicou)
     extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
@@ -207,6 +205,23 @@ def _explicacao(texto: str, history: Sequence[MensagemDaConversa], extras: dict[
         return _passagem(HandoffReason.BLOCKED_DRAFT, history, rule=verificacao.rule, **extras)
     baloes = [*antes, *roteiro.explicacao()]
     return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
+
+
+def textos_do_lead_que_contam(history: Sequence[MensagemDaConversa], messages: Sequence[str | None]) -> list[str | None]:
+    """Mensagens do lead para contar as perguntas de valor (insistiu_em_valor).
+
+    Histórico inteiro, e não só o que vai para a IA: a 3ª pergunta conta as
+    do começo da conversa. Mas só depois da abertura: a pergunta feita antes
+    dela ainda não teve resposta, e o lead que pergunta de novo depois da
+    abertura está na 1ª. Conversa sem abertura (de antes do roteiro) conta
+    tudo.
+    """
+    fim_da_abertura = roteiro.ultimo_balao_da_abertura()
+    inicio = next(
+        (i + 1 for i, m in enumerate(history) if m.autor == "agente" and m.texto in fim_da_abertura),
+        0,
+    )
+    return [m.texto for m in history[inicio:] if m.autor == "lead"] + list(messages)
 
 
 def explicacao_enviada(history: Sequence[MensagemDaConversa]) -> bool:

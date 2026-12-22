@@ -1134,7 +1134,49 @@ def test_pergunta_3_depois_da_explicacao_fica_como_a_ia_escreveu():
         ("É só no seu nome?", True),
         ("Dá pra juntar a renda de até 3 pessoas.", False),
         ("Você trabalha registrado ou é autônomo?", False),
+        # Resposta, não pergunta: a frase não termina em "?".
+        ("Pode juntar a renda com mais alguém sim, até amigo 😊", False),
+        ("Pode ser só no seu nome sim. Você já visitou ou fez análise de crédito?", False),
+        ("Pode sim! Hoje é só no seu nome ou vai juntar a renda com outra pessoa?", True),
     ],
 )
 def test_faz_pergunta_3(texto, pergunta):
     assert faz_pergunta_3(texto) is pergunta
+
+
+PERGUNTA_1_DA_IA = "Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"
+
+
+@pytest.mark.parametrize(
+    "resposta",
+    [
+        f"Pode juntar a renda com mais alguém sim, até amigo 😊\n\n{PERGUNTA_1_DA_IA}",
+        f"Pode ser só no seu nome sim.\n\n{PERGUNTA_1_DA_IA}",
+    ],
+)
+def test_resposta_com_o_assunto_da_pergunta_3_nao_vira_a_explicacao(resposta):
+    turno = respond(["posso juntar renda?"], history=JA_CONVERSANDO, llm=IAFalsa(resposta))
+
+    assert turno.baloes == resposta.split("\n\n")
+
+
+def test_balao_que_responde_sobre_juntar_renda_fica_antes_da_explicacao():
+    resposta = pede(
+        ("1", "explicar_programa", '{"contato_anterior": "nao"}'),
+        conteudo="Pode juntar a renda com outra pessoa sim\n\nHoje o seu interesse é apenas em seu nome?",
+    )
+
+    turno = respond(["primeiro contato. posso juntar com meu irmão?"], history=PERGUNTA_1, llm=IAFalsa(resposta))
+
+    assert turno.baloes == ["Pode juntar a renda com outra pessoa sim", *roteiro.explicacao()]
+
+
+def test_pergunta_3_no_mesmo_balao_sai_e_o_resto_fica():
+    resposta = pede(
+        ("1", "explicar_programa", '{"contato_anterior": "nao"}'),
+        conteudo="Temos sim na Guido Caloi! É só no seu nome ou vai juntar a renda com alguém?",
+    )
+
+    turno = respond(["primeiro. tem na Guido?"], history=PERGUNTA_1, llm=IAFalsa(resposta))
+
+    assert turno.baloes == ["Temos sim na Guido Caloi!", *roteiro.explicacao()]

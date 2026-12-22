@@ -89,6 +89,9 @@ MAX_MOTIVO_NA_PASSAGEM = 200
 _PERGUNTA_3 = re.compile(
     r"\b(apenas|so|somente) (em|no) seu nome\b|\bjuntar (a |sua )?renda com (mais alguem|outra pessoa|alguem)"
 )
+# Uma frase com a pontuação do fim: só a que termina em "?" é pergunta.
+# "Pode juntar a renda com mais alguém sim" é resposta, não a pergunta 3.
+_FRASE = re.compile(r"[^.!?\n]+[.!?]*")
 # Trecho entre parênteses, com o espaço antes ("a CNH (ou outro documento com foto)").
 _PARENTESE = re.compile(r"[ \t]*\([^()\n]*\)")
 
@@ -199,7 +202,7 @@ def _explicacao(texto: str, history: Sequence[MensagemDaConversa], extras: dict[
     bloqueado, vai a ponte do rascunho bloqueado.
     """
     previa = tirar_parenteses(normalizar_saida(texto))
-    antes = [b for b in separar_baloes(previa) if not faz_pergunta_3(b)]
+    antes = [b for b in (tirar_pergunta_3(b) for b in separar_baloes(previa)) if b]
     verificacao = check_outbound("\n\n".join(antes))
     if not verificacao.allowed:
         return _passagem(HandoffReason.BLOCKED_DRAFT, history, rule=verificacao.rule, **extras)
@@ -230,8 +233,22 @@ def explicacao_enviada(history: Sequence[MensagemDaConversa]) -> bool:
 
 
 def faz_pergunta_3(texto: str) -> bool:
-    """O texto pergunta se o financiamento é só no nome dele ou juntando renda (pergunta 3)."""
-    return bool(_PERGUNTA_3.search(_dobrar(texto)))
+    """O texto pergunta se o financiamento é só no nome dele ou juntando renda (pergunta 3).
+
+    Só numa frase que termina em "?": a resposta "pode juntar a renda com
+    mais alguém sim" não é a pergunta.
+    """
+    return any(_e_pergunta_3(frase.group()) for frase in _FRASE.finditer(texto))
+
+
+def tirar_pergunta_3(balao: str) -> str:
+    """O balão sem a frase da pergunta 3, que já fecha a explicação; o resto fica."""
+    resto = _FRASE.sub(lambda frase: "" if _e_pergunta_3(frase.group()) else frase.group(), balao)
+    return "\n".join(" ".join(linha.split()) for linha in resto.splitlines() if linha.strip())
+
+
+def _e_pergunta_3(frase: str) -> bool:
+    return frase.rstrip().endswith("?") and bool(_PERGUNTA_3.search(_dobrar(frase)))
 
 
 def _abertura(history: Sequence[MensagemDaConversa], perfil: str | None, momento: datetime | None) -> Turno:

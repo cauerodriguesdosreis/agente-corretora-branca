@@ -10,7 +10,6 @@ import pytest
 from app.agent import (
     ABERTURA_DA_LISTA,
     APRESENTACAO,
-    AVISO_DA_APRESENTACAO,
     FECHAMENTO_DA_LISTA,
     MAX_RODADAS_FERRAMENTAS,
     PREFIXO_CORRETORA,
@@ -20,12 +19,15 @@ from app.agent import (
     fechar_lista,
     mensagem_de_sistema,
     normalizar_saida,
+    precisa_de_abertura,
     primeiro_contato,
     respond,
     separar_baloes,
     tirar_parenteses,
 )
-from app import ferramentas
+from app import ferramentas, roteiro
+from app.guardrails import SAO_PAULO
+from app.prompts import BOAS_VINDAS
 from app.ferramentas import FERRAMENTAS, consultar_documentos
 from app.guardrails import HandoffReason
 from app.prompts import ponte, prompt_do_sistema
@@ -125,14 +127,14 @@ def test_cpf_nao_vai_para_a_ia_nem_do_historico_antigo():
 def test_historico_leva_so_as_ultimas_30_mensagens_por_padrao(monkeypatch):
     monkeypatch.delenv("LLM_MAX_HISTORY_MESSAGES", raising=False)
     ia = IAFalsa()
-    historico = [Registro("lead", f"mensagem {i}") for i in range(50)]
+    # O agente já falou lá no começo: sem isso, é o primeiro contato e vai a abertura.
+    historico = [Registro("agente", "Oie!"), *(Registro("lead", f"mensagem {i}") for i in range(50))]
 
     respond(["Oi"], history=historico, llm=ia)
 
     (chat,) = ia.chamadas
     # Prompt de sistema sempre primeiro, mensagem nova sempre por último.
-    # Só o lead falou: é o primeiro contato, com o aviso da apresentação.
-    assert chat[0] == {"role": "system", "content": mensagem_de_sistema(primeiro=True)}
+    assert chat[0] == {"role": "system", "content": mensagem_de_sistema()}
     assert chat[-1] == {"role": "user", "content": "Oi"}
     assert [m["content"] for m in chat[1:-1]] == [f"mensagem {i}" for i in range(20, 50)]
 
@@ -140,7 +142,7 @@ def test_historico_leva_so_as_ultimas_30_mensagens_por_padrao(monkeypatch):
 def test_limite_do_historico_vem_de_llm_max_history_messages(monkeypatch):
     monkeypatch.setenv("LLM_MAX_HISTORY_MESSAGES", "3")
     ia = IAFalsa()
-    historico = [Registro("lead", f"mensagem {i}") for i in range(30)]
+    historico = [Registro("agente", "Oie!"), *(Registro("lead", f"mensagem {i}") for i in range(30))]
 
     respond(["Oi"], history=historico, llm=ia)
 
@@ -356,13 +358,13 @@ def test_anexo_passa_para_a_corretora_sem_chamar_a_ia():
 def test_rascunho_bloqueado_nao_devolve_o_texto():
     ia = IAFalsa("A parcela fica em 800 por mês 😊")
 
-    turno = respond(["Qual a parcela?"], llm=ia)
+    turno = respond(["Qual a parcela?"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.handoff is HandoffReason.BLOCKED_DRAFT
     assert turno.rule == "installment_amount"
     # O rascunho nunca sai; só a ponte fixa.
     assert "800" not in turno.text
-    assert turno.baloes == [APRESENTACAO, *ponte(HandoffReason.BLOCKED_DRAFT)]
+    assert turno.baloes == ponte(HandoffReason.BLOCKED_DRAFT)
 
 
 def test_resposta_permitida_volta_em_baloes():
@@ -453,7 +455,7 @@ def test_duas_ferramentas_na_mesma_rodada():
         "Maravilha!",
     )
 
-    turno = respond(["Onde tem e que horas posso ir sábado?"], llm=ia)
+    turno = respond(["Onde tem e que horas posso ir sábado?"], history=JA_CONVERSANDO, llm=ia)
 
     assert (turno.ferramentas, turno.rodadas) == (["consultar_regioes", "consultar_horarios_plantao"], 1)
     assert [(m["role"], m.get("tool_call_id")) for m in ia.chamadas[1][-3:]] == [
@@ -484,7 +486,7 @@ def test_estouro_de_rodadas_forca_resposta_em_texto(capsys):
 def test_estouro_sem_texto_vira_resposta_vazia():
     ia = IAFalsa(pede(("1", "consultar_regioes", "{}")))
 
-    turno = respond(["Oi"], llm=ia)
+    turno = respond(["Oi"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.baloes == []
     assert turno.handoff is None
@@ -517,7 +519,7 @@ def test_so_o_texto_final_passa_pelo_check_outbound():
     # O resultado da ferramenta não é rascunho; o texto final com preço é.
     ia = IAFalsa(pede(("1", "consultar_regioes", "{}")), "A parcela fica em 800 por mês 😊")
 
-    turno = respond(["Qual a parcela em Interlagos?"], llm=ia)
+    turno = respond(["Qual a parcela em Interlagos?"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.handoff is HandoffReason.BLOCKED_DRAFT
     assert "800" not in turno.text
@@ -669,7 +671,7 @@ def test_erros_do_provedor_no_meio_do_loop_sobem_iguais(erro):
             return super().chamar(mensagens, ferramentas, escolha_ferramenta)
 
     with pytest.raises(type(excecao)):
-        respond(["Oi"], llm=IAQueFalhaNaSegunda(pede(("1", "consultar_regioes", "{}"))))
+        respond(["Oi"], history=JA_CONVERSANDO, llm=IAQueFalhaNaSegunda(pede(("1", "consultar_regioes", "{}"))))
 
 
 def test_log_marca_vazio_quando_a_ferramenta_nao_encontra(capsys):
@@ -678,7 +680,7 @@ def test_log_marca_vazio_quando_a_ferramenta_nao_encontra(capsys):
         "Na Zona Leste ainda não, mas na Zona Sul tem!",
     )
 
-    turno = respond(["Tem na Zona Leste?"], llm=ia)
+    turno = respond(["Tem na Zona Leste?"], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.ferramentas == ["consultar_regioes:vazio", "consultar_regioes"]
     log = capsys.readouterr().out
@@ -689,17 +691,44 @@ def test_log_marca_vazio_quando_a_ferramenta_nao_encontra(capsys):
 # --- Apresentação ---------------------------------------------------------------
 
 
-def test_primeira_resposta_comeca_pela_apresentacao_fora_do_limite_de_baloes():
-    ia = IAFalsa("Temos sim!\n\nVocê já visitou?\n\nOu é seu primeiro contato?")
+def test_primeiro_contato_recebe_a_abertura_sem_chamar_a_ia():
+    ia = IAFalsa("não devia ser chamada")
+    tarde = datetime(2026, 12, 22, 15, 0, tzinfo=SAO_PAULO)
 
-    turno = respond(["Tem algo em Interlagos?"], history=[Registro("lead", "Oi")], llm=ia)
+    turno = respond(["Tem algo em Interlagos?"], history=[Registro("lead", "Oi")], llm=ia, perfil="ERICK Souza", momento=tarde)
 
-    assert turno.baloes == [APRESENTACAO, "Temos sim!", "Você já visitou?", "Ou é seu primeiro contato?"]
-    assert turno.text.startswith(APRESENTACAO + "\n\nTemos sim!")
+    assert ia.chamadas == []
+    assert turno.handoff is None
+    assert turno.baloes == roteiro.abertura("Erick", tarde)
+    assert turno.baloes[0] == "Olá Erick, boa tarde!"
+
+
+def test_abertura_sem_nome_do_perfil():
+    turno = respond(["Oi"], llm=IAFalsa(), perfil="Loja da Ana", momento=datetime(2026, 12, 22, 9, 0, tzinfo=SAO_PAULO))
+
+    assert turno.baloes[0] == "Olá, bom dia!"
+
+
+def test_quem_so_recebeu_a_boas_vindas_recebe_a_abertura_sem_se_apresentar_de_novo():
+    ia = IAFalsa("não devia ser chamada")
+    manha = datetime(2026, 12, 22, 7, 0, tzinfo=SAO_PAULO)
+    historico = [Registro("lead", "Oi, vi o anúncio"), Registro("agente", BOAS_VINDAS)]
+
+    turno = respond(["Bom dia"], history=historico, llm=ia, momento=manha)
+
+    assert ia.chamadas == []
+    assert turno.baloes == roteiro.abertura(None, manha, depois_da_boas_vindas=True)
+
+
+def test_passagem_na_primeira_mensagem_vem_antes_da_abertura():
+    turno = respond(["Sou MEI, consigo financiar?"], llm=IAFalsa())
+
+    assert turno.handoff is HandoffReason.MEI
+    assert turno.baloes == [APRESENTACAO, *ponte(HandoffReason.MEI)]
 
 
 @pytest.mark.parametrize("autor", ["agente", "corretora"])
-def test_sem_apresentacao_depois_que_alguem_da_corretora_falou(autor):
+def test_sem_abertura_depois_que_alguem_da_corretora_falou(autor):
     ia = IAFalsa("Maravilha!")
 
     turno = respond(["Sou CLT"], history=[Registro("lead", "Oi"), Registro(autor, "Oi!")], llm=ia)
@@ -707,11 +736,17 @@ def test_sem_apresentacao_depois_que_alguem_da_corretora_falou(autor):
     assert turno.baloes == ["Maravilha!"]
 
 
-def test_apresentacao_nao_vai_sozinha_e_no_rascunho_bloqueado_vai_com_a_ponte():
-    assert respond(["Oi"], llm=IAFalsa("")).baloes == []
+def test_rascunho_bloqueado_vai_so_com_a_ponte():
     bloqueado = respond(["Qual a parcela?"], history=JA_CONVERSANDO, llm=IAFalsa("A parcela fica em 800 por mês"))
     assert bloqueado.handoff is HandoffReason.BLOCKED_DRAFT
     assert bloqueado.baloes == ponte(HandoffReason.BLOCKED_DRAFT)
+
+
+def test_precisa_de_abertura():
+    assert precisa_de_abertura([])
+    assert precisa_de_abertura([Registro("lead", "Oi"), Registro("agente", BOAS_VINDAS)])
+    assert not precisa_de_abertura([Registro("lead", "Oi"), Registro("agente", "Olá, boa tarde!")])
+    assert not precisa_de_abertura([Registro("corretora", "Oi, sou a Branca")])
 
 
 def test_primeiro_contato():
@@ -728,34 +763,11 @@ def test_mensagem_de_sistema_termina_com_a_data_de_hoje(monkeypatch):
     monkeypatch.setattr(ferramentas, "agora", lambda: datetime(2026, 12, 17, 2, 0, tzinfo=timezone.utc))
     ia = IAFalsa()
 
-    respond(["Oi"], llm=ia)
+    respond(["Oi"], history=JA_CONVERSANDO, llm=ia)
 
     sistema = ia.chamadas[0][0]["content"]
     assert sistema.startswith(prompt_do_sistema())
     assert "\n\nHoje é quarta-feira, 16/12/2026." in sistema
-
-
-# --- Aviso da apresentação ---------------------------------------------------------
-
-
-def test_primeiro_contato_avisa_a_ia_que_a_apresentacao_ja_cumprimentou():
-    ia = IAFalsa("Temos sim!")
-
-    respond(["Oi, vi o anúncio"], history=[Registro("lead", "Oi")], llm=ia)
-
-    sistema = ia.chamadas[0][0]["content"]
-    assert sistema.endswith("\n\n" + AVISO_DA_APRESENTACAO)
-    assert APRESENTACAO in AVISO_DA_APRESENTACAO
-
-
-def test_sem_aviso_da_apresentacao_depois_do_primeiro_contato():
-    ia = IAFalsa("Maravilha!")
-
-    respond(["Sou CLT"], history=[Registro("lead", "Oi"), Registro("agente", APRESENTACAO)], llm=ia)
-
-    sistema = ia.chamadas[0][0]["content"]
-    assert AVISO_DA_APRESENTACAO not in sistema
-    assert sistema == mensagem_de_sistema()
 
 
 # --- registrar_lead ------------------------------------------------------------------

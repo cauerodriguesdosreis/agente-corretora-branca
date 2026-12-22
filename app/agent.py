@@ -5,7 +5,8 @@ llm=None) devolve um Turno com .text e .handoff.
 
 Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
 1. check_inbound nas mensagens novas do lead. Com motivo de passagem, a IA
-   nem é chamada: quem continua é a corretora.
+   nem é chamada: quem continua é a corretora. Sem passagem, no primeiro
+   contato vai a abertura fixa do roteiro (app/roteiro.py), também sem IA.
 2. IA com o prompt de sistema, o histórico e as mensagens novas, podendo
    consultar as ferramentas (app/ferramentas.py) por até MAX_RODADAS_FERRAMENTAS
    rodadas; na seguinte, tool_choice "none" obriga a responder em texto.
@@ -30,26 +31,22 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
-from app import ferramentas, metricas
+from app import ferramentas, metricas, roteiro
 from app import llm as llm_modulo
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
 from app.privacidade import remover_cpf
-from app.prompts import CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
+from app.prompts import BOAS_VINDAS, CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
 
 MAX_BALOES = 3
-# Primeiro balão da conversa, fixo e fora do limite de MAX_BALOES. Pelo
-# código, e não pelo prompt: a IA ora esquecia, ora se apresentava de novo
-# no meio da conversa.
+# Antes da ponte, quando a passagem vem já na primeira mensagem (MEI,
+# restrição, pedido de falar com ela): fixa e fora do limite de MAX_BALOES.
+# Sem passagem, o primeiro contato recebe a abertura do roteiro.
 APRESENTACAO = (
     "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 "
     "Se preferir falar direto com ela, é só me pedir!"
-)
-AVISO_DA_APRESENTACAO = (
-    "Esta é a sua primeira resposta. Logo antes dela, o sistema manda ao lead: "
-    f'"{APRESENTACAO}". Não cumprimente nem agradeça o contato: comece pelo que o '
-    "lead perguntou ou pela pergunta 1 do roteiro."
 )
 # Uma rodada costuma bastar (ex.: regiões); duas cobrem "regiões e horários".
 # Mais que isso é a IA andando em círculo, e cada rodada é uma requisição a
@@ -121,12 +118,16 @@ def respond(
     llm: llm_modulo.ClienteLLM | None = None,
     has_attachment: bool = False,
     limite_historico: int | None = None,
+    *,
+    perfil: str | None = None,
+    momento: datetime | None = None,
 ) -> Turno:
     """Responde às mensagens novas do lead (as que ainda não tiveram resposta).
 
     history são as mensagens anteriores da conversa, em ordem; só as últimas
     limite_historico (padrão: LLM_MAX_HISTORY_MESSAGES) vão para a IA. has_attachment indica imagem ou documento
-    entre as mensagens novas.
+    entre as mensagens novas. perfil é o nome do WhatsApp do lead e momento,
+    a hora do envio: só a abertura usa (padrão: sem nome, agora).
     """
     if has_attachment:
         return _passagem(HandoffReason.DOCUMENTS, history or ())
@@ -134,6 +135,8 @@ def respond(
         motivo = check_inbound(texto)
         if motivo is not None:
             return _passagem(motivo, history or ())
+    if precisa_de_abertura(history or ()):
+        return _abertura(history or (), perfil, momento)
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
@@ -162,9 +165,16 @@ def respond(
         return _passagem(HandoffReason.BLOCKED_DRAFT, history or (), rule=verificacao.rule, **extras)
 
     baloes = separar_baloes(rascunho)
-    if baloes and primeiro_contato(history or ()):
-        baloes = [APRESENTACAO, *baloes]
     return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
+
+
+def _abertura(history: Sequence[MensagemDaConversa], perfil: str | None, momento: datetime | None) -> Turno:
+    """Abertura fixa do roteiro, sem IA. O que o lead perguntou fica para o turno seguinte."""
+    depois_da_boas_vindas = any(_e_boas_vindas(m) for m in history)
+    baloes = roteiro.abertura(
+        roteiro.primeiro_nome(perfil), momento or datetime.now(SAO_PAULO), depois_da_boas_vindas
+    )
+    return Turno(text="\n\n".join(baloes), baloes=baloes)
 
 
 def _passagem(
@@ -205,6 +215,19 @@ def _passagem_pedida_pela_ia(
 def normalizar_saida(texto: str) -> str:
     """Troca hífens e espaços especiais pelos comuns e tira espaço no fim das linhas."""
     return _ESPACO_NO_FIM_DA_LINHA.sub("", texto.translate(_TROCAS)).strip()
+
+
+def precisa_de_abertura(history: Sequence[MensagemDaConversa]) -> bool:
+    """Ninguém da corretora falou ainda, fora a boas-vindas da noite.
+
+    Quem recebeu só a boas-vindas recebe a abertura de manhã, sem a
+    apresentação (abertura_depois_da_boas_vindas).
+    """
+    return not any(m.autor in ("agente", "corretora") and not _e_boas_vindas(m) for m in history)
+
+
+def _e_boas_vindas(mensagem: MensagemDaConversa) -> bool:
+    return mensagem.autor == "agente" and mensagem.texto == BOAS_VINDAS
 
 
 def primeiro_contato(history: Sequence[MensagemDaConversa]) -> bool:
@@ -467,24 +490,21 @@ def _montar_chat(
     # O prompt de sistema vai sempre; o corte é só no histórico, que é o que
     # cresce e estoura o limite de entrada do provedor.
     # remover_cpf de novo aqui: conversa gravada antes da regra ainda tem CPF.
-    chat = [{"role": "system", "content": mensagem_de_sistema(primeiro_contato(history))}]
+    chat = [{"role": "system", "content": mensagem_de_sistema()}]
     for anterior in list(history)[-limite:]:
         chat.append(_para_chat(anterior))
     chat.extend({"role": "user", "content": remover_cpf(texto)} for texto in messages)
     return chat
 
 
-def mensagem_de_sistema(primeiro: bool = False) -> str:
+def mensagem_de_sistema() -> str:
     """Prompt do arquivo mais a data de hoje, no fuso de São Paulo.
 
     Sem a data, a IA não sabe que dia é: dizia "amanhã, segunda" numa
     quarta. O relógio é o mesmo das ferramentas (ferramentas.agora).
-    No primeiro contato vai também o aviso da apresentação: sem ver o texto
-    dela, a IA não sabe que o lead já foi cumprimentado e abria com outro "Oi!".
     """
     hoje = ferramentas.agora().astimezone(SAO_PAULO)
-    texto = f"{prompt_do_sistema()}\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
-    return f"{texto}\n\n{AVISO_DA_APRESENTACAO}" if primeiro else texto
+    return f"{prompt_do_sistema()}\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
 
 
 def _para_chat(mensagem: MensagemDaConversa) -> dict[str, str]:

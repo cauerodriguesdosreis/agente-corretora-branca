@@ -507,6 +507,29 @@ def test_registrar_lead_devolve_so_os_campos_enviados_ja_normalizados():
     assert resultado == {"registrado": {"vinculo": "clt", "renda_bruta": 3500.0, "regiao_atual": "Grajaú"}}
 
 
+def test_registrar_lead_contato_anterior_vira_booleano_e_motivo_sem_cpf():
+    assert registrar_lead(contato_anterior="Sim") == {"registrado": {"contato_anterior": True}}
+    assert registrar_lead(contato_anterior="não") == {"registrado": {"contato_anterior": False}}
+    assert registrar_lead(motivo_contato_anterior="  reprovou   por renda ") == {
+        "registrado": {"motivo_contato_anterior": "reprovou por renda", "contato_anterior": True}
+    }
+    motivo = registrar_lead(motivo_contato_anterior="mandei o cpf 529.982.247-25 e sumiram")
+    assert motivo["registrado"]["motivo_contato_anterior"] == "mandei o cpf [CPF removido] e sumiram"
+
+
+@pytest.mark.parametrize(
+    "argumentos, erro",
+    [
+        ({"contato_anterior": "talvez"}, "sim ou nao"),
+        ({"motivo_contato_anterior": "x" * 121}, "curto"),
+        ({"motivo_contato_anterior": "reprovou {nome}"}, "curto"),
+    ],
+)
+def test_registrar_lead_contato_anterior_invalido(argumentos, erro):
+    with pytest.raises(ValueError, match=erro):
+        registrar_lead(**argumentos)
+
+
 def test_registrar_lead_aceita_as_listas_sem_acento_e_com_espaco():
     resultado = registrar_lead(estagio="Já fez análise", composicao_renda="Composta", vinculo="servidor publico")
 

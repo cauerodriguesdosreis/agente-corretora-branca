@@ -942,3 +942,41 @@ def test_texto_sem_parentese_nao_muda():
 
 def test_resposta_so_de_parentese_fica_como_veio():
     assert tirar_parenteses("(sem problema)") == "(sem problema)"
+
+
+# --- Contato anterior na resposta à pergunta 1 ---------------------------------
+
+PERGUNTA_1 = [
+    Registro("lead", "Oi"),
+    Registro("agente", "Olá, boa tarde!"),
+    Registro("lead", "pode sim"),
+    Registro("agente", "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"),
+]
+
+
+def test_passagem_na_resposta_a_pergunta_1_anota_o_contato_com_o_texto_do_lead():
+    ia = IAFalsa("não devia ser chamada")
+
+    turno = respond(["já fiz análise e reprovou por restrição no nome"], history=PERGUNTA_1, llm=ia)
+
+    assert ia.chamadas == []
+    assert turno.handoff is HandoffReason.NAME_RESTRICTION
+    assert turno.lead == {
+        "contato_anterior": True,
+        "motivo_contato_anterior": "já fiz análise e reprovou por restrição no nome",
+    }
+
+
+def test_motivo_da_passagem_sem_cpf_e_curto():
+    texto = "já fiz análise, meu cpf 529.982.247-25 tá com restrição " + "e mais coisa " * 30
+
+    turno = respond([texto], history=PERGUNTA_1, llm=IAFalsa())
+
+    motivo = turno.lead["motivo_contato_anterior"]
+    assert "529" not in motivo and "[CPF removido]" in motivo
+    assert len(motivo) <= 200
+
+
+def test_passagem_fora_da_pergunta_1_ou_sem_contato_anterior_nao_anota():
+    assert respond(["tô com restrição no nome"], history=PERGUNTA_1, llm=IAFalsa()).lead is None
+    assert respond(["já fiz análise e reprovou por restrição"], history=JA_CONVERSANDO, llm=IAFalsa()).lead is None

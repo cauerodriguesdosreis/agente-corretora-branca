@@ -37,6 +37,11 @@ ALTER TABLE leads ADD COLUMN IF NOT EXISTS renda_bruta NUMERIC(10, 2)
     CHECK (renda_bruta > 0 AND renda_bruta <= 100000);
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS regiao_atual TEXT;
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS regiao_interesse TEXT;
+-- Já visitou, fez análise ou conversou com algum corretor antes (resposta à
+-- pergunta 1). O motivo só se o lead contou, curto e nas palavras dele, sem CPF.
+-- Vai em todo alerta de passagem.
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS contato_anterior BOOLEAN;
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS motivo_contato_anterior TEXT;
 -- Decididos pelo código, nunca pela IA: toda passagem vira escalado, e nome
 -- sujo (name_restriction) vira nutricao com motivo restricao_nome.
 ALTER TABLE leads ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'ativo'

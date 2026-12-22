@@ -441,7 +441,16 @@ def passar_para_corretora(
 
 # Campos da ficha que registrar_lead pode preencher (app/ferramentas.py). Lista
 # fechada: o nome da coluna vai no SQL, então nada fora dela passa.
-CAMPOS_DO_LEAD = ("estagio", "composicao_renda", "vinculo", "renda_bruta", "regiao_atual", "regiao_interesse")
+CAMPOS_DO_LEAD = (
+    "estagio",
+    "composicao_renda",
+    "vinculo",
+    "renda_bruta",
+    "regiao_atual",
+    "regiao_interesse",
+    "contato_anterior",
+    "motivo_contato_anterior",
+)
 STATUS_DO_LEAD = ("ativo", "escalado", "nutricao")
 
 
@@ -511,6 +520,14 @@ def nome_do_lead(conexao: psycopg.Connection, telefone: str) -> str | None:
     """Nome do perfil do WhatsApp do lead, se ele tiver."""
     linha = conexao.execute("SELECT nome FROM leads WHERE telefone = %s", (telefone,)).fetchone()
     return linha[0] if linha else None
+
+
+def contato_anterior_do_lead(conexao: psycopg.Connection, telefone: str) -> tuple[bool | None, str | None]:
+    """Se o lead já teve contato antes e o motivo que ele contou, para o alerta."""
+    linha = conexao.execute(
+        "SELECT contato_anterior, motivo_contato_anterior FROM leads WHERE telefone = %s", (telefone,)
+    ).fetchone()
+    return (linha[0], linha[1]) if linha else (None, None)
 
 
 def registrar_envio(conexao: psycopg.Connection, telefone: str, wamid: str, texto: str) -> None:

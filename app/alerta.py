@@ -3,7 +3,8 @@
 O lead recebe a ponte; a corretora recebe aqui, no WhatsApp dela, o número
 do lead, o motivo e, na visita, dia, horário e local (no sem_horario, a
 preferência do lead), para assumir sem ter
-que ler a conversa inteira.
+que ler a conversa inteira. Se o lead já teve contato antes (visita, análise
+ou outro corretor), vai junto, com o motivo que ele contou.
 
 Variáveis de ambiente, opcionais, em E.164 (validadas na subida):
 - ALERTA_NUMERO: quem recebe o alerta. Vazia, nenhum alerta sai.
@@ -46,10 +47,15 @@ MOTIVOS = {
 MODELO = "alerta_passagem"
 SEM_NOME = "(sem nome)"
 # A Meta recusa variável com quebra de linha, tab ou mais de 4 espaços seguidos.
-MAX_VARIAVEL = 120
+# 400 cabe o motivo, a visita e o contato anterior com o motivo dele; o corpo
+# inteiro do modelo vai até 1024.
+MAX_VARIAVEL = 400
+CONTATO_ANTERIOR = "Já teve contato antes"
 
 EnviarDe = Callable[..., Awaitable[str]]
 BuscarNome = Callable[[str], Awaitable[str | None]]
+Contato = tuple[bool | None, str | None]
+BuscarContato = Callable[[str], Awaitable[Contato]]
 
 
 @dataclass(frozen=True)
@@ -71,18 +77,34 @@ def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> ConfiguracaoA
     return ConfiguracaoAlerta(numero=numero, remetente=remetente)
 
 
-def motivo_do_alerta(motivo: str, detalhe: dict[str, str] | None = None) -> str:
-    """O motivo como a corretora lê, numa linha, com a visita ou a preferência quando houver."""
+def motivo_do_alerta(motivo: str, detalhe: dict[str, str] | None = None, contato: Contato = (None, None)) -> str:
+    """O motivo como a corretora lê, numa linha, com a visita ou a preferência quando houver,
+    e o contato anterior no fim."""
     texto = MOTIVOS.get(motivo, motivo)
     if detalhe and "local" in detalhe:
         texto += f": {detalhe['dia']}, às {detalhe['horario']}, no plantão de {detalhe['local']}"
     elif detalhe and "preferencia" in detalhe:
         texto += f". Prefere: {detalhe['preferencia']}"
-    return texto
+    linha = linha_do_contato(contato)
+    return f"{texto}. {linha}" if linha else texto
 
 
-def variaveis_do_modelo(telefone: str, nome: str | None, motivo: str, detalhe: dict[str, str] | None = None) -> list[str]:
-    return [_variavel(nome or SEM_NOME), telefone, _variavel(motivo_do_alerta(motivo, detalhe))]
+def linha_do_contato(contato: Contato) -> str | None:
+    """"Já teve contato antes. Motivo: ..." ou nada, se não teve ou não se sabe."""
+    teve, motivo = contato
+    if not teve:
+        return None
+    return f"{CONTATO_ANTERIOR}. Motivo: {motivo}" if motivo else CONTATO_ANTERIOR
+
+
+def variaveis_do_modelo(
+    telefone: str,
+    nome: str | None,
+    motivo: str,
+    detalhe: dict[str, str] | None = None,
+    contato: Contato = (None, None),
+) -> list[str]:
+    return [_variavel(nome or SEM_NOME), telefone, _variavel(motivo_do_alerta(motivo, detalhe, contato))]
 
 
 def _variavel(texto: str) -> str:
@@ -90,7 +112,9 @@ def _variavel(texto: str) -> str:
     return limpo if len(limpo) <= MAX_VARIAVEL else limpo[: MAX_VARIAVEL - 1].rstrip() + "…"
 
 
-def texto_do_alerta(telefone: str, motivo: str, detalhe: dict[str, str] | None = None) -> str:
+def texto_do_alerta(
+    telefone: str, motivo: str, detalhe: dict[str, str] | None = None, contato: Contato = (None, None)
+) -> str:
     linhas = [
         "Passagem do agente 🔔",
         f"Lead: {telefone} (https://wa.me/{telefone.lstrip('+')})",
@@ -100,6 +124,9 @@ def texto_do_alerta(telefone: str, motivo: str, detalhe: dict[str, str] | None =
         linhas.append(f"Visita: {detalhe['dia']}, às {detalhe['horario']}, no plantão de {detalhe['local']}")
     elif detalhe and "preferencia" in detalhe:
         linhas.append(f"Prefere: {detalhe['preferencia']}")
+    linha = linha_do_contato(contato)
+    if linha:
+        linhas.append(linha)
     return "\n".join(linhas)
 
 
@@ -111,6 +138,7 @@ async def alertar_corretora(
     enviar: EnviarDe | None = None,
     enviar_modelo: EnviarDe | None = None,
     buscar_nome: BuscarNome | None = None,
+    buscar_contato: BuscarContato | None = None,
     ambiente: Mapping[str, str] | None = None,
 ) -> None:
     """Manda o alerta, se configurado: modelo primeiro, texto se o modelo falhar.
@@ -127,9 +155,13 @@ async def alertar_corretora(
         print(f"Alerta: remetente igual ao destinatário, nada enviado {numero}")
         return
     nome = await (buscar_nome or _nome_no_banco)(telefone)
+    contato = await (buscar_contato or _contato_no_banco)(telefone)
     try:
         await (enviar_modelo or ycloud.enviar_modelo)(
-            config.numero, MODELO, variaveis_do_modelo(telefone, nome, motivo, detalhe), remetente=config.remetente
+            config.numero,
+            MODELO,
+            variaveis_do_modelo(telefone, nome, motivo, detalhe, contato),
+            remetente=config.remetente,
         )
         print(f"Alerta enviado à corretora: {motivo} {numero}")
         return
@@ -137,7 +169,7 @@ async def alertar_corretora(
         status = getattr(getattr(erro, "response", None), "status_code", None)
         print(f"Alerta: modelo recusado ({type(erro).__name__}{f' status={status}' if status else ''}), vai como texto {numero}")
     await (enviar or ycloud.enviar_texto)(
-        config.numero, texto_do_alerta(telefone, motivo, detalhe), remetente=config.remetente
+        config.numero, texto_do_alerta(telefone, motivo, detalhe, contato), remetente=config.remetente
     )
     print(f"Alerta enviado à corretora como texto: {motivo} {numero}")
 
@@ -149,3 +181,12 @@ async def _nome_no_banco(telefone: str) -> str | None:
     except Exception as erro:
         print(f"Alerta: nome do lead não lido ({type(erro).__name__}) {mascarar(telefone)}")
         return None
+
+
+async def _contato_no_banco(telefone: str) -> Contato:
+    # Como o nome: sem o contato anterior o alerta ainda sai.
+    try:
+        return await asyncio.to_thread(repositorio.executar, repositorio.contato_anterior_do_lead, telefone)
+    except Exception as erro:
+        print(f"Alerta: contato anterior não lido ({type(erro).__name__}) {mascarar(telefone)}")
+        return (None, None)

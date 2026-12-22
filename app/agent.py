@@ -72,6 +72,15 @@ CONSULTAR_DOCUMENTOS = "consultar_documentos"
 ABERTURA_DA_LISTA = "Maravilha! Vou te passar o que é necessário:"
 # Única pergunta depois da lista: a IA emendava a pergunta 5 depois dela.
 FECHAMENTO_DA_LISTA = "Consegue me mandar por aqui mesmo?"
+# Resposta à pergunta 1 que já conta um contato anterior ("já fiz análise e
+# reprovou por restrição"): se ela mesma passa a conversa, a IA não roda e o
+# código anota o contato, com o texto do lead como motivo.
+_PERGUNTA_1 = "primeiro contato"
+_CONTATO_ANTERIOR = re.compile(
+    r"\bja (fiz|visitei|fui|conversei|falei|mandei|enviei|tive|passei|tentei|dei entrada)\b"
+    r"|\boutr[oa]s? (corretor|corretora|imobiliaria)|\breprov"
+)
+MAX_MOTIVO_NA_PASSAGEM = 200
 # Trecho entre parênteses, com o espaço antes ("a CNH (ou outro documento com foto)").
 _PARENTESE = re.compile(r"[ \t]*\([^()\n]*\)")
 
@@ -134,7 +143,7 @@ def respond(
     for texto in messages:
         motivo = check_inbound(texto)
         if motivo is not None:
-            return _passagem(motivo, history or ())
+            return _passagem(motivo, history or (), lead=contato_na_resposta_a_pergunta_1(messages, history or ()))
     if precisa_de_abertura(history or ()):
         return _abertura(history or (), perfil, momento)
 
@@ -215,6 +224,26 @@ def _passagem_pedida_pela_ia(
 def normalizar_saida(texto: str) -> str:
     """Troca hífens e espaços especiais pelos comuns e tira espaço no fim das linhas."""
     return _ESPACO_NO_FIM_DA_LINHA.sub("", texto.translate(_TROCAS)).strip()
+
+
+def contato_na_resposta_a_pergunta_1(
+    messages: Sequence[str], history: Sequence[MensagemDaConversa]
+) -> dict[str, Any] | None:
+    """Contato anterior contado na resposta à pergunta 1, para a passagem que não chama a IA.
+
+    Só quando a última fala do agente foi a pergunta 1. O motivo é o texto do
+    lead, sem CPF e curto, porque vai no alerta da corretora.
+    """
+    ultima = next((m for m in reversed(history) if m.autor == "agente"), None)
+    if ultima is None or _PERGUNTA_1 not in _dobrar(ultima.texto or ""):
+        return None
+    texto = " ".join(" ".join(messages).split())
+    if not _CONTATO_ANTERIOR.search(_dobrar(texto)):
+        return None
+    motivo = remover_cpf(texto)
+    if len(motivo) > MAX_MOTIVO_NA_PASSAGEM:
+        motivo = motivo[: MAX_MOTIVO_NA_PASSAGEM - 1].rstrip() + "…"
+    return {"contato_anterior": True, "motivo_contato_anterior": motivo}
 
 
 def precisa_de_abertura(history: Sequence[MensagemDaConversa]) -> bool:

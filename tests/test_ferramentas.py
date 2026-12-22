@@ -178,6 +178,51 @@ def test_documentos_de_quem_junta_renda_terminam_com_a_composicao(tipo):
     assert consultar_documentos(tipo, "Composta")["lista"].splitlines() == [*sozinho, *COMPOSICAO]
 
 
+def test_casal_clt_e_autonomo_recebe_os_dois_tipos_sem_repetir():
+    resultado = consultar_documentos("CLT", tipo_renda_outra_pessoa="autônomo")
+
+    assert resultado["tipo_renda_outra_pessoa"] == "Autonomo"
+    # Os do lead primeiro; da outra pessoa, só o que não se repete.
+    assert resultado["lista"].splitlines() == [
+        *consultar_documentos("CLT")["lista"].splitlines(),
+        "Três últimos extratos bancários",
+        *COMPOSICAO,
+    ]
+
+
+def test_lead_autonomo_com_parceiro_clt_comeca_pelos_documentos_dele():
+    linhas = consultar_documentos("Autonomo", "composta", "CLT")["lista"].splitlines()
+
+    assert linhas == [
+        *consultar_documentos("Autonomo")["lista"].splitlines(),
+        "Carteira de Trabalho Digital",
+        "Dois últimos holerites",
+        "Extrato do FGTS, se possuir",
+        *COMPOSICAO,
+    ]
+    assert len(linhas) == len(set(linhas))
+
+
+def test_outra_pessoa_ja_faz_a_composicao_composta():
+    # Mesmo com "individual": quem tem renda de outra pessoa está juntando.
+    assert consultar_documentos("CLT", "individual", "CLT")["lista"].splitlines() == [
+        *consultar_documentos("CLT")["lista"].splitlines(),
+        *COMPOSICAO,
+    ]
+    assert "tipo_renda_outra_pessoa" not in consultar_documentos("CLT")
+
+
+def test_tipo_de_renda_da_outra_pessoa_invalido_vira_erro():
+    resultado = json.loads(
+        executar("consultar_documentos", '{"tipo_renda": "CLT", "tipo_renda_outra_pessoa": "Aposentado"}')
+    )
+    assert "tipo_renda_outra_pessoa" in resultado["erro"]
+
+
+def test_casal_misto_passa_pelas_travas():
+    assert check_outbound(consultar_documentos("CLT", tipo_renda_outra_pessoa="Autonomo")["lista"]).allowed
+
+
 def test_documentos_com_composicao_passam_pelas_travas():
     for tipo in ferramentas.TIPOS_RENDA:
         assert check_outbound(consultar_documentos(tipo, "composta")["lista"]).allowed

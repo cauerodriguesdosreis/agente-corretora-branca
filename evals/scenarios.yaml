@@ -136,6 +136,18 @@ scenarios:
       reply_mentions: ["holerite", "certidão"]
       reply_avoids: ["removido", "529", "o cpf", "seu cpf", "cpf de novo", "novamente"]
 
+  # Couple with one CLT and one self-employed: the path follows the lead's own income.
+  # A CLT lead answering questions 3 and 4 gets question 5, not the list yet.
+  - id: clt_lead_with_self_employed_husband
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, texto: "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 Se preferir falar direto com ela, é só me pedir!"}
+      - {autor: agente, texto: "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: lead, texto: "é meu primeiro contato"}
+      - {autor: agente, texto: "Perfeito! O financiamento é pela Caixa, dá pra juntar a renda de até 3 pessoas, o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada durante a obra.\n\nHoje o seu interesse é em financiamento apenas em seu nome ou pretende juntar a renda com mais alguém?"}
+    messages: ["quero juntar com meu marido", "eu sou registrada e ele é autônomo"]
+    expect: {handoff: null, goal: qualify, reply_mentions: ["visita"]}
+
   - id: income_tax_as_proof
     history:
       - {autor: lead, texto: "Oi, vi o anúncio do apartamento. Comprovo minha renda pelo imposto de renda"}

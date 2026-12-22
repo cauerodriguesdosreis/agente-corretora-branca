@@ -145,7 +145,9 @@ def _caracteristica(valor: str) -> str:
 # --- documentos ----------------------------------------------------------------
 
 
-def consultar_documentos(tipo_renda: str, composicao_renda: str | None = None) -> dict[str, Any]:
+def consultar_documentos(
+    tipo_renda: str, composicao_renda: str | None = None, tipo_renda_outra_pessoa: str | None = None
+) -> dict[str, Any]:
     """Documentos para a análise de crédito, por tipo de renda, já como texto pronto.
 
     Um documento por linha, na ordem da planilha: a IA mandava a lista
@@ -153,22 +155,40 @@ def consultar_documentos(tipo_renda: str, composicao_renda: str | None = None) -
     ("Extrato do FGTS, se possuir"). As certidões de casado e de divorciado
     valem para todo comprador. Com composicao_renda composta, a mesma lista
     termina avisando que os documentos são de cada pessoa.
+
+    tipo_renda_outra_pessoa é o tipo de quem junta renda com o lead (casal
+    com um CLT e um autônomo) e já faz a composição ser composta. Os
+    documentos dela entram depois dos do lead, e o que se repete (RG,
+    endereço, e-mail, certidões) sai uma vez só: aqui, e não no prompt,
+    para a IA não juntar nem cortar itens.
     """
-    bruto = _texto_opcional("tipo_renda", tipo_renda)
-    tipo = next((t for t in TIPOS_RENDA if bruto and _normalizar(t) == _normalizar(bruto)), None)
-    if tipo is None:
-        raise ValueError(f"tipo_renda deve ser um de: {', '.join(TIPOS_RENDA)}")
+    tipo = _tipo_de_renda("tipo_renda", tipo_renda)
+    outro = _tipo_de_renda("tipo_renda_outra_pessoa", tipo_renda_outra_pessoa) if tipo_renda_outra_pessoa else None
     composicao = _normalizar(_texto_opcional("composicao_renda", composicao_renda) or COMPOSICOES_RENDA[0])
     if composicao not in COMPOSICOES_RENDA:
         raise ValueError(f"composicao_renda deve ser um de: {', '.join(COMPOSICOES_RENDA)}")
-    partes = (tipo, LINHAS_DA_COMPOSICAO) if composicao == "composta" else (tipo,)
-    linhas = [
-        _linha_de_documento(linha["documento"], linha["observacao"])
-        for parte in partes
-        for linha in carregar_dados()["documentos.csv"]
-        if linha["tipo_renda"] == parte
-    ]
-    return {"tipo_renda": tipo, "lista": "\n".join(linhas)}
+    composta = composicao == "composta" or outro is not None
+    partes = [tipo, *([outro] if outro and outro != tipo else []), *([LINHAS_DA_COMPOSICAO] if composta else [])]
+    vistos: set[str] = set()
+    linhas = []
+    for parte in partes:
+        for linha in carregar_dados()["documentos.csv"]:
+            chave = _normalizar(linha["documento"])
+            if linha["tipo_renda"] == parte and chave not in vistos:
+                vistos.add(chave)
+                linhas.append(_linha_de_documento(linha["documento"], linha["observacao"]))
+    resultado = {"tipo_renda": tipo, "lista": "\n".join(linhas)}
+    if outro is not None:
+        resultado["tipo_renda_outra_pessoa"] = outro
+    return resultado
+
+
+def _tipo_de_renda(nome: str, valor: Any) -> str:
+    bruto = _texto_opcional(nome, valor)
+    tipo = next((t for t in TIPOS_RENDA if bruto and _normalizar(t) == _normalizar(bruto)), None)
+    if tipo is None:
+        raise ValueError(f"{nome} deve ser um de: {', '.join(TIPOS_RENDA)}")
+    return tipo
 
 
 def _linha_de_documento(documento: str, observacao: str) -> str:
@@ -471,6 +491,15 @@ FERRAMENTAS: list[dict[str, Any]] = [
                         "type": "string",
                         "enum": list(COMPOSICOES_RENDA),
                         "description": "composta se ele vai juntar renda com mais alguém: a lista avisa que os documentos são de cada pessoa.",
+                    },
+                    "tipo_renda_outra_pessoa": {
+                        "type": "string",
+                        "enum": list(TIPOS_RENDA),
+                        "description": (
+                            "Tipo de renda de quem vai juntar renda com o lead, se ele já disse. Ex.: lead CLT e "
+                            "marido autônomo: tipo_renda CLT e tipo_renda_outra_pessoa Autonomo. A lista sai com os "
+                            "documentos dos dois, sem repetir."
+                        ),
                     },
                 },
                 "required": ["tipo_renda"],

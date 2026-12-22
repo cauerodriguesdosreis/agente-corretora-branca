@@ -29,6 +29,9 @@ from app.repositorio import Registro
 # "quanto custa?"). Esperar um pouco deixa o agente responder tudo de uma vez,
 # e não uma resposta para cada mensagem.
 ESPERA_SEGUNDOS = 6
+# Teto da leitura da conversa inteira: uma conversa de WhatsApp com um lead
+# não chega perto disso, e o teto impede uma leitura sem fim.
+MAX_MENSAGENS_DA_CONVERSA = 1000
 
 
 # Retomada depois do LIGAR AGENTE: o lead esperou, então a resposta começa
@@ -85,14 +88,17 @@ async def processar(
             return
 
         limite = ler_limite_historico()
-        # Lê além do histórico para caber também as mensagens novas do lead.
-        registros = await _banco(repositorio.ultimas_mensagens, telefone, limite * 2)
+        # A conversa inteira (até o teto), e não só o que vai para a IA: se a
+        # explicação já saiu e onde começa a contagem de valor dependem do
+        # começo da conversa, que numa conversa longa fica fora do corte.
+        registros = await _banco(repositorio.ultimas_mensagens, telefone, MAX_MENSAGENS_DA_CONVERSA)
         historico, novas = separar_novas(registros, mensagem.wamid, limite)
         if not novas:
             return
+        historico_completo, _ = separar_novas(registros, mensagem.wamid, MAX_MENSAGENS_DA_CONVERSA)
 
         # O nome do perfil só serve à abertura: fora dela, nem vai ao banco.
-        perfil = await _perfil(telefone, numero) if precisa_de_abertura(historico) else None
+        perfil = await _perfil(telefone, numero) if precisa_de_abertura(historico_completo) else None
 
         # respond é síncrono (SDK da OpenAI); to_thread não trava o loop
         # enquanto a IA pensa, e leva junto o contexto com o consumo.
@@ -100,7 +106,7 @@ async def processar(
         try:
             with metricas.medir(consumo):
                 turno = await asyncio.to_thread(
-                    partial(respond, perfil=perfil, momento=momento),
+                    partial(respond, perfil=perfil, momento=momento, historico_completo=historico_completo),
                     [descrever(r.tipo, r.texto) for r in novas],
                     historico,
                     llm,

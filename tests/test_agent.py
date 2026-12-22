@@ -16,6 +16,7 @@ from app.agent import (
     abrir_lista,
     completar_lista,
     descrever,
+    explicacao_enviada,
     faz_pergunta_3,
     textos_do_lead_que_contam,
     fechar_lista,
@@ -1196,3 +1197,68 @@ def test_documentos_no_passado_fora_da_pergunta_1_passam():
     turno = respond(["mandei meus documentos"], history=JA_CONVERSANDO, llm=IAFalsa("não deveria"))
 
     assert turno.handoff is HandoffReason.DOCUMENTS
+
+
+
+# --- Conversa longa: o corte do histórico não esconde o começo ---------------------
+
+
+def _conversa_longa():
+    """Abertura, pergunta de valor antes dela, explicação e mais de 30 mensagens depois."""
+    inicio = [
+        *VALOR_ANTES_DA_ABERTURA,
+        Registro("lead", "pode sim"),
+        Registro("agente", PERGUNTA_1_DA_IA),
+        Registro("lead", "primeiro contato"),
+        *(Registro("agente", b) for b in roteiro.explicacao()),
+    ]
+    depois = [Registro("lead" if i % 2 == 0 else "agente", f"conversa {i}") for i in range(34)]
+    return [*inicio, *depois]
+
+
+def test_conversa_longa_nao_repete_a_explicacao():
+    completo = _conversa_longa()
+    cortado = completo[-30:]
+    assert not explicacao_enviada(cortado) and explicacao_enviada(completo)
+    resposta = "Entendi! É só no seu nome ou vai juntar a renda com mais alguém?"
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao"}')), resposta)
+
+    turno = respond(["hã?"], history=cortado, llm=ia, historico_completo=completo)
+
+    assert "já foi enviada" in ia.chamadas[1][-1]["content"]
+    assert turno.baloes == [resposta]
+
+
+def test_conversa_longa_conta_as_perguntas_de_valor_fora_do_corte():
+    # Duas perguntas de valor logo depois da explicação, e 34 mensagens depois:
+    # o corte de 30 as deixa de fora. Com a conversa inteira, esta é a 3ª.
+    inicio = _conversa_longa()[: -34]
+    valor = [
+        Registro("lead", "quanto fica a parcela?"),
+        Registro("agente", PASSO_1),
+        Registro("lead", "mas mais ou menos, qual o valor?"),
+        Registro("agente", PASSO_2),
+    ]
+    depois = [Registro("lead" if i % 2 == 0 else "agente", f"conversa {i}") for i in range(34)]
+    completo = [*inicio, *valor, *depois]
+
+    cortado, ia_cortado = _insiste_com(["só quero saber o preço"], completo[-30:], None)
+    inteiro, ia_inteiro = _insiste_com(["só quero saber o preço"], completo[-30:], completo)
+
+    assert cortado.handoff is None
+    assert inteiro.handoff is HandoffReason.INSISTED_ON_PRICE
+    assert len(ia_inteiro.chamadas) == 1
+
+
+def _insiste_com(mensagens, historico, completo):
+    ia = IAFalsa(pede(("1", "passar_para_corretora", INSISTIU)), "Depende da análise da Caixa!")
+    return respond(mensagens, history=historico, llm=ia, historico_completo=completo), ia
+
+
+def test_conversa_longa_sem_abertura_no_corte_nao_manda_a_abertura():
+    completo = _conversa_longa()
+    so_do_lead = [Registro("lead", f"msg {i}") for i in range(31)]
+
+    turno = respond(["oi"], history=so_do_lead[-30:], llm=IAFalsa("Oi! Em que posso ajudar?"), historico_completo=[*completo, *so_do_lead])
+
+    assert turno.baloes == ["Oi! Em que posso ajudar?"]

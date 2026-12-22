@@ -1250,3 +1250,28 @@ async def test_retomada_de_primeiro_contato_poe_a_desculpa_dentro_da_abertura(ba
     abertura = roteiro.abertura(None, DE_DIA)
     assert ia.chamadas == []
     assert [t for _, t in envio.enviados] == [*abertura[:-1], DESCULPA, abertura[-1]]
+
+
+# --- conversa longa: o corte do histórico não esconde a explicação ---------------
+
+
+async def test_conversa_longa_nao_repete_a_explicacao(banco, envio, monkeypatch):
+    # Mais de 30 mensagens depois da explicação: ela fica fora do corte que vai
+    # para a IA, mas a conversa inteira vem do banco e a pergunta 3 da IA não
+    # vira a explicação de novo.
+    monkeypatch.setenv("LLM_MAX_HISTORY_MESSAGES", "30")
+    banco.ja_abriu()
+    for i, balao in enumerate(roteiro.explicacao()):
+        banco.registrar_envio(LEAD, f"explicacao{i}", balao)
+    for i in range(17):
+        banco.gravar_do_lead(f"conversa {i}")
+        banco.registrar_envio(LEAD, f"resposta{i}", f"resposta {i}")
+    pergunta_3 = "Desculpa, não entendi: é só no seu nome ou vai juntar a renda com mais alguém?"
+    ia = IAFalsa(pergunta_3)
+
+    await processar(banco.gravar_do_lead("hã?"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    (chat,) = ia.chamadas
+    assert len(chat) == 32  # sistema, 30 do histórico e a nova
+    assert not any(m["content"] == roteiro.explicacao()[0] for m in chat)
+    assert [t for _, t in envio.enviados] == [pergunta_3]

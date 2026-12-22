@@ -141,6 +141,7 @@ def respond(
     *,
     perfil: str | None = None,
     momento: datetime | None = None,
+    historico_completo: Sequence[MensagemDaConversa] | None = None,
 ) -> Turno:
     """Responde às mensagens novas do lead (as que ainda não tiveram resposta).
 
@@ -148,7 +149,11 @@ def respond(
     limite_historico (padrão: LLM_MAX_HISTORY_MESSAGES) vão para a IA. has_attachment indica imagem ou documento
     entre as mensagens novas. perfil é o nome do WhatsApp do lead e momento,
     a hora do envio: só a abertura usa (padrão: sem nome, agora).
+    historico_completo é a conversa inteira antes das novas (padrão: history):
+    se a explicação já saiu e as perguntas de valor desde a abertura
+    dependem do começo dela, que o corte do histórico deixa de fora.
     """
+    conversa_inteira = historico_completo if historico_completo is not None else history or ()
     if has_attachment:
         return _passagem(HandoffReason.DOCUMENTS, history or ())
     na_pergunta_1 = responde_a_pergunta_1(history or ())
@@ -156,13 +161,13 @@ def respond(
         motivo = check_inbound(texto, answering_question_1=na_pergunta_1)
         if motivo is not None:
             return _passagem(motivo, history or (), lead=contato_na_resposta_a_pergunta_1(messages, history or ()))
-    if precisa_de_abertura(history or ()):
-        return _abertura(history or (), perfil, momento)
+    if precisa_de_abertura(conversa_inteira):
+        return _abertura(conversa_inteira, perfil, momento)
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
-    do_lead = textos_do_lead_que_contam(history or (), messages)
-    ja_explicou = explicacao_enviada(history or ())
+    do_lead = textos_do_lead_que_contam(conversa_inteira, messages)
+    ja_explicou = explicacao_enviada(conversa_inteira)
     conversa = _conversar(cliente, _montar_chat(messages, history or (), limite), do_lead, messages, ja_explicou)
     extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
     if conversa.passagem is not None:

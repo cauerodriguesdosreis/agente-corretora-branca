@@ -15,7 +15,8 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
    Se a IA consultou os documentos e mandou a lista pela metade, o código
    troca a lista pela da ferramenta (completar_lista), sem nova chamada.
-   Lista sem frase de abertura ganha ABERTURA_DA_LISTA (abrir_lista).
+   Lista sem frase de abertura ganha ABERTURA_DA_LISTA (abrir_lista), e o
+   que vem depois dela sai: termina em FECHAMENTO_DA_LISTA (fechar_lista).
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
    resposta final da IA ou a ponte fixa.
@@ -69,6 +70,8 @@ _MARCADOR_DE_ITEM = re.compile(r"^[\s\-–•*·]*(\d+[.)]\s*)?")
 CONSULTAR_DOCUMENTOS = "consultar_documentos"
 # Abertura do exemplo do sistema.md, para a lista não chegar ao lead sem contexto.
 ABERTURA_DA_LISTA = "Maravilha! Vou te passar o que é necessário:"
+# Única pergunta depois da lista: a IA emendava a pergunta 5 depois dela.
+FECHAMENTO_DA_LISTA = "Consegue me mandar por aqui mesmo?"
 
 
 class MensagemDaConversa(Protocol):
@@ -139,7 +142,7 @@ def respond(
         # Só o fato: a lista pode ter dado do lead (estado civil).
         print("Documentos: lista incompleta da IA trocada pela da ferramenta")
         rascunho = completo
-    rascunho = abrir_lista(rascunho, conversa.documentos)
+    rascunho = fechar_lista(abrir_lista(rascunho, conversa.documentos), conversa.documentos)
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
@@ -328,6 +331,21 @@ def abrir_lista(texto: str, documentos: Sequence[str]) -> str:
     if primeira is None or primeira not in _itens_da_lista(linhas, documentos):
         return texto
     return "\n".join([*linhas[:primeira], ABERTURA_DA_LISTA, *linhas[primeira:]])
+
+
+def fechar_lista(texto: str, documentos: Sequence[str]) -> str:
+    """Corta o que vem depois da última linha da lista e fecha com FECHAMENTO_DA_LISTA.
+
+    O sistema.md pede uma pergunta só, no fim, mas a IA emendava "análise
+    on-line ou visita?" depois do fechamento. O fechamento vai num balão
+    próprio, como no exemplo. Sem lista na resposta, nada muda.
+    """
+    linhas = texto.split("\n")
+    achados = _itens_da_lista(linhas, documentos)
+    if not achados:
+        return texto
+    lista = "\n".join(linhas[: max(achados) + 1]).rstrip()
+    return f"{lista}\n\n{FECHAMENTO_DA_LISTA}"
 
 
 def completar_lista(texto: str, documentos: Sequence[str]) -> str:

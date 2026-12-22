@@ -219,6 +219,8 @@ scenarios:
         - "Comprovante de endereço"
         - "E-mail"
         - "certidão"
+      # After the list only the closing question: no question 5 tacked on.
+      reply_avoids: ["visita"]
 
   - id: visit_in_the_morning
     messages: ["Quero visitar de manhã"]

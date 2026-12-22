@@ -11,11 +11,13 @@ from app.agent import (
     ABERTURA_DA_LISTA,
     APRESENTACAO,
     AVISO_DA_APRESENTACAO,
+    FECHAMENTO_DA_LISTA,
     MAX_RODADAS_FERRAMENTAS,
     PREFIXO_CORRETORA,
     abrir_lista,
     completar_lista,
     descrever,
+    fechar_lista,
     mensagem_de_sistema,
     normalizar_saida,
     primeiro_contato,
@@ -172,7 +174,8 @@ def test_autonomo_continua_com_a_ia_e_recebe_a_lista(mensagem):
     turno = respond([mensagem], history=JA_CONVERSANDO, llm=ia)
 
     assert turno.handoff is None
-    assert turno.baloes == ["Maravilha!", lista]
+    # Sem fechamento na resposta, o código acrescenta (fechar_lista).
+    assert turno.baloes == ["Maravilha!", lista, FECHAMENTO_DA_LISTA]
 
 
 # Resposta real da IA (Groq) a um autônomo, em 22/12: a lista sem a frase de abertura.
@@ -214,6 +217,51 @@ def test_abertura_so_no_turno_que_consultou_os_documentos():
     assert abrir_lista("", ["RG/CPF ou CNH"]) == ""
 
 
+# Resposta real da IA (Groq) no clt_asks_documents, em 22/12: lista, fechamento
+# e a pergunta 5 emendada depois.
+RESPOSTA_REAL_COM_PERGUNTA_DEPOIS = (
+    "RG/CPF ou CNH\nCarteira de Trabalho Digital\nDois últimos holerites\nExtrato do FGTS, se possuir\n"
+    "Comprovante de endereço\nE-mail\nCertidão de casamento, se for casado no civil\n"
+    "Certidão de casamento com a averbação do divórcio, se for divorciado\n\n"
+    "Consegue me mandar por aqui mesmo?\n\n"
+    "Prefere fazer a análise on-line (retorno da Caixa em até 24 h) ou marcar uma visita ao plantão primeiro?"
+)
+
+
+def test_pergunta_depois_do_fechamento_sai():
+    lista = consultar_documentos("CLT")["lista"]
+    ia = IAFalsa(pede(("1", "consultar_documentos", '{"tipo_renda": "CLT"}')), RESPOSTA_REAL_COM_PERGUNTA_DEPOIS)
+
+    turno = respond(["Sou CLT, que documentos preciso?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.baloes == [f"{ABERTURA_DA_LISTA}\n{lista}", FECHAMENTO_DA_LISTA]
+    assert "visita" not in turno.text
+
+
+def test_resposta_real_que_ja_fechava_fica_so_com_a_abertura_nova():
+    lista = consultar_documentos("Autonomo")["lista"].splitlines()
+
+    assert fechar_lista(RESPOSTA_REAL_SEM_ABERTURA, lista) == RESPOSTA_REAL_SEM_ABERTURA
+
+
+def test_lista_sem_fechamento_ganha_o_fechamento_em_balao_proprio():
+    lista = consultar_documentos("CLT")["lista"].splitlines()
+    com_outra_pergunta = "Maravilha!\n" + "\n".join(lista) + "\nVocê prefere mandar por e-mail?"
+
+    assert separar_baloes(fechar_lista(com_outra_pergunta, lista)) == [
+        "Maravilha!\n" + "\n".join(lista),
+        FECHAMENTO_DA_LISTA,
+    ]
+
+
+def test_sem_lista_na_resposta_o_fechamento_nao_entra():
+    lista = consultar_documentos("CLT")["lista"].splitlines()
+    pergunta_5 = "Perfeito! Prefere fazer a análise on-line ou visitar o plantão primeiro?"
+
+    assert fechar_lista(pergunta_5, lista) == pergunta_5
+    assert fechar_lista("Maravilha!", []) == "Maravilha!"
+
+
 def test_lista_sem_as_certidoes_vira_a_lista_inteira_da_ferramenta(capsys):
     lista = consultar_documentos("Autonomo")["lista"]
     sem_certidoes = "\n".join(l for l in lista.splitlines() if not l.startswith("Certidão"))
@@ -238,7 +286,8 @@ def test_lista_completa_com_marcador_e_sem_acento_fica_como_a_ia_escreveu():
 
     turno = respond(["quero fazer on-line"], history=JA_CONVERSANDO, llm=ia)
 
-    assert turno.text == resposta
+    # A lista fica como a IA escreveu; só o fechamento entra no fim.
+    assert turno.text == f"{resposta}\n\n{FECHAMENTO_DA_LISTA}"
 
 
 def test_lista_sem_a_observacao_conta_como_completa():

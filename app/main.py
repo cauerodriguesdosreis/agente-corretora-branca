@@ -4,7 +4,8 @@ from app.webhook import router as webhook_router, segredo_do_webhook
 from app.saude import router as saude_router
 from app.repositorio import url_do_banco
 from app.elegibilidade import ler_configuracao
-from app.prompts import pontes, prompt_do_sistema
+from app.prompts import pontes, prompt_do_sistema, roteiro
+from app.roteiro import nomes_proprios
 from app import alerta, fonte_dados, llm, metricas, planilhas, ycloud
 
 
@@ -23,6 +24,10 @@ async def lifespan(app: FastAPI):
     # Pontes também: motivo sem ponte ou texto que quebra as travas derruba a
     # subida, em vez de a passagem mandar algo errado ou nada.
     pontes()
+    # Roteiro inicial (abertura e explicação) e a lista de nomes da abertura:
+    # bloco faltando, chave errada ou texto que quebra as travas derruba.
+    roteiro()
+    nomes_proprios()
     # PLANILHAS_ATIVAS inválida, ou true sem uma credencial válida, derruba a
     # subida: a corretora mudaria a planilha e o agente não veria.
     planilhas.ler_configuracao()

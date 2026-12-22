@@ -122,6 +122,9 @@ def test_allows_normal_replies(reply):
         ("Prefiro conversar com uma pessoa de verdade", HandoffReason.HUMAN_REQUEST),
         ("Segue meus documentos", HandoffReason.DOCUMENTS),
         ("Já mandei o RG e o holerite", HandoffReason.DOCUMENTS),
+        ("mandei meus documentos", HandoffReason.DOCUMENTS),
+        # Para outro corretor e, na mesma mensagem, para nós: passa.
+        ("Já mandei pra outro corretor, mas segue o RG", HandoffReason.DOCUMENTS),
     ],
 )
 def test_hands_off_to_broker(message, reason):
@@ -300,3 +303,16 @@ def test_service_hours_converts_from_utc():
 def test_service_hours_rejects_naive_datetime():
     with pytest.raises(ValueError):
         within_service_hours(datetime(2026, 12, 8, 10, 0))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "já mandei meus documentos pra outro corretor",
+        "Já enviei os documentos para outra imobiliária e não deu em nada",
+        "mandei o holerite pra uma outra corretora ano passado",
+    ],
+)
+def test_documents_sent_to_someone_else_stay_with_the_agent(message):
+    # A previous contact, not documents sent to us.
+    assert check_inbound(message) is None

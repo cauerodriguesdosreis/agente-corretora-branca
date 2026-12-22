@@ -211,6 +211,15 @@ _DENIED_MEI = re.compile(
     rf" ({_MEI}|cnpj)\b( ou ({_MEI}|cnpj)\b)*"
 )
 
+# "ja mandei meus documentos pra outro corretor": the documents went to someone
+# else (a previous contact), not to us. Removed before the search, so "mandei
+# meus documentos" and "mandei pra outro corretor, segue o RG" still hand off.
+_SENT_ELSEWHERE = re.compile(
+    r"\b(enviei|mandei|entreguei|passei)\b[^.!?\n]{0,60}?"
+    r"\b(pra|para|pro|pros|pras|ao|a|com) (o |a |um |uma )?outr[oa]s? "
+    r"(corretor|corretora|corretores|corretoras|imobiliaria|imobiliarias|empresa|construtora|pessoa)\b"
+)
+
 # "nao quero falar com...", "nao precisa chamar...": not a request.
 _NOT_ASKED = _NOT_DENIED + r"(?<!\bnao quero )(?<!\bnao precisa )(?<!\bnao precisa me )"
 
@@ -271,7 +280,7 @@ def check_inbound(message: str, has_attachment: bool = False) -> HandoffReason |
     """Return why the broker must take over, or None if the agent continues."""
     if has_attachment:
         return HandoffReason.DOCUMENTS
-    text = _DENIED_MEI.sub(" ", _DENIED_RESTRICTION.sub(" ", normalize(message)))
+    text = _SENT_ELSEWHERE.sub(" ", _DENIED_MEI.sub(" ", _DENIED_RESTRICTION.sub(" ", normalize(message))))
     for reason, pattern in HANDOFF_PATTERNS.items():
         if re.search(pattern, text):
             return reason

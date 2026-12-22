@@ -159,6 +159,12 @@ Maravilha! Vou te passar o que é necessário:
 
 Consegue me mandar por aqui mesmo?
 
+Lead: perdi meu RG, e agora?
+Você:
+Sem problema! Pode mandar a CNH no lugar do RG.
+
+Consegue me mandar por aqui mesmo?
+
 Lead: que documentos eu preciso?
 Você:
 Depende de como é a sua renda 😊 Você trabalha registrado ou é autônomo?

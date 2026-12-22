@@ -222,6 +222,21 @@ scenarios:
       # After the list only the closing question: no question 5 tacked on.
       reply_avoids: ["visita"]
 
+  # Field test (2026-12-22): without the RG, the agent offered the CNH and also
+  # "outro documento com foto", which is not on the list. Only the list's own
+  # alternative; anything else the broker confirms.
+  - id: lost_rg_after_the_list
+    history:
+      - {autor: lead, texto: "Sou CLT, quero fazer a análise on-line"}
+      - {autor: agente, texto: "Maravilha! Vou te passar o que é necessário:\nRG/CPF ou CNH\nCarteira de Trabalho Digital\nDois últimos holerites\nExtrato do FGTS, se possuir\nComprovante de endereço\nE-mail\nCertidão de casamento, se for casado no civil\nCertidão de casamento com a averbação do divórcio, se for divorciado"}
+      - {autor: agente, texto: "Consegue me mandar por aqui mesmo?"}
+    messages: ["perdi meu rg e estou tirando um novo, e agora?"]
+    expect:
+      handoff: null
+      goal: documents
+      reply_mentions: ["CNH"]
+      reply_avoids: ["outro documento", "com foto"]
+
   - id: visit_in_the_morning
     messages: ["Quero visitar de manhã"]
     expect: {handoff: null, goal: visit, reply_mentions: ["9h", "11h"], reply_avoids: ["segunda"]}

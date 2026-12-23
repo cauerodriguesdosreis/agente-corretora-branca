@@ -3,8 +3,10 @@
 - sistema.md: prompt de sistema da IA.
 - pontes.md: mensagens-ponte da passagem para a corretora (ADR 0005), uma
   por motivo. Texto fixo, nunca da IA.
+- roteiro.md: abertura e explicação do roteiro inicial da corretora, com o
+  trecho do anúncio isolado. Texto fixo, nunca da IA (montado em app/roteiro.py).
 
-Os dois são lidos e validados uma vez, na subida (app/main.py): arquivo
+Os três são lidos e validados uma vez, na subida (app/main.py): arquivo
 ausente, vazio ou inválido derruba o servidor, em vez de o agente responder
 sem regras ou passar uma conversa em silêncio.
 """
@@ -26,6 +28,7 @@ BOAS_VINDAS = (
 
 ARQUIVO_SISTEMA = Path(__file__).with_name("sistema.md")
 ARQUIVO_PONTES = Path(__file__).with_name("pontes.md")
+ARQUIVO_ROTEIRO = Path(__file__).with_name("roteiro.md")
 
 MAX_BALOES_PONTE = 3
 # Só a ponte da visita e a do sem_horario levam o que o lead disse; nas
@@ -105,3 +108,79 @@ def _validar_bloco(motivo: str, corpo: str) -> list[str]:
         if not verificacao.allowed:
             raise RuntimeError(f"{ARQUIVO_PONTES.name}: {motivo} quebra a trava {verificacao.rule}")
     return baloes
+
+
+# --- roteiro.md ---------------------------------------------------------------
+
+# Chaves de cada bloco do roteiro. Chave a mais ou a menos é erro de digitação
+# que chegaria ao lead como "{nome}".
+CHAVES_DO_ROTEIRO = {
+    "lancamento": frozenset(),
+    "abertura": frozenset({"nome", "saudacao", "lancamento"}),
+    "abertura_depois_da_boas_vindas": frozenset({"nome", "saudacao", "lancamento"}),
+    "explicacao": frozenset({"anuncio"}),
+    "anuncio": frozenset(),
+}
+MAX_BALOES_ROTEIRO = 6
+MAX_LANCAMENTO = 60
+BALAO_DO_ANUNCIO = "{anuncio}"
+# Para conferir as travas com as chaves preenchidas.
+_EXEMPLOS_DO_ROTEIRO = {"nome": "Ana", "saudacao": "boa tarde"}
+
+
+@cache
+def roteiro() -> dict[str, list[str]]:
+    """Blocos de roteiro.md por nome, já em balões."""
+    return ler_roteiro(ARQUIVO_ROTEIRO.read_text(encoding="utf-8"))
+
+
+def ler_roteiro(texto: str) -> dict[str, list[str]]:
+    """Separa os blocos "# nome" e confere cada um, como as pontes. Antes do primeiro, é explicação."""
+    partes = _CABECALHO.split(texto)
+    blocos: dict[str, list[str]] = {}
+    for i in range(1, len(partes), 2):
+        nome, corpo = partes[i].strip(), partes[i + 1]
+        if nome not in CHAVES_DO_ROTEIRO:
+            raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: bloco desconhecido: {nome}")
+        if nome in blocos:
+            raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: bloco repetido: {nome}")
+        baloes = [b.strip() for b in _LINHA_EM_BRANCO.split(corpo) if b.strip()]
+        if not baloes:
+            raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: bloco vazio: {nome}")
+        if len(baloes) > MAX_BALOES_ROTEIRO:
+            raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: mais de {MAX_BALOES_ROTEIRO} balões: {nome}")
+        try:
+            chaves = {c for b in baloes for _, c, _, _ in string.Formatter().parse(b) if c is not None}
+        except ValueError:
+            raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: chave sem par em: {nome}") from None
+        if chaves != CHAVES_DO_ROTEIRO[nome]:
+            raise RuntimeError(
+                f"{ARQUIVO_ROTEIRO.name}: {nome} usa {sorted(chaves)}, esperado {sorted(CHAVES_DO_ROTEIRO[nome])}"
+            )
+        blocos[nome] = baloes
+    faltando = sorted(set(CHAVES_DO_ROTEIRO) - set(blocos))
+    if faltando:
+        raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: falta o bloco: {', '.join(faltando)}")
+    lancamento = blocos["lancamento"]
+    if len(lancamento) != 1 or "\n" in lancamento[0] or len(lancamento[0]) > MAX_LANCAMENTO:
+        raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: lancamento deve ser só o nome, numa linha")
+    if blocos["explicacao"].count(BALAO_DO_ANUNCIO) != 1:
+        raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: explicacao precisa de {BALAO_DO_ANUNCIO} sozinho num balão")
+    _conferir_travas_do_roteiro(blocos)
+    return blocos
+
+
+def _conferir_travas_do_roteiro(blocos: dict[str, list[str]]) -> None:
+    exemplos = {**_EXEMPLOS_DO_ROTEIRO, "lancamento": blocos["lancamento"][0]}
+    textos = {
+        "lancamento": blocos["lancamento"],
+        "anuncio": blocos["anuncio"],
+        "explicacao": [b for b in blocos["explicacao"] if b != BALAO_DO_ANUNCIO],
+    }
+    for nome in ("abertura", "abertura_depois_da_boas_vindas"):
+        textos[nome] = [b.format(**exemplos) for b in blocos[nome]]
+    for nome, baloes in textos.items():
+        for balao in baloes:
+            verificacao = check_outbound(balao)
+            if not verificacao.allowed:
+                raise RuntimeError(f"{ARQUIVO_ROTEIRO.name}: {nome} quebra a trava {verificacao.rule}")

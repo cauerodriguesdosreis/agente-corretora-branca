@@ -11,11 +11,12 @@ llm, enviar e alertar, e o relógio pelo parâmetro agora.
 
 import asyncio
 from dataclasses import replace
+from functools import partial
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, timedelta
 
-from app import alerta, metricas, repositorio, ycloud
-from app.agent import APRESENTACAO, TIPOS_ANEXO, Turno, descrever, respond
+from app import alerta, metricas, repositorio, roteiro, ycloud
+from app.agent import APRESENTACAO, TIPOS_ANEXO, Turno, descrever, precisa_de_abertura, respond
 from app.elegibilidade import ler_configuracao, mascarar, pode_responder
 from app.controle import Pendente, dentro_da_janela, parados
 from app.eventos import Mensagem
@@ -28,6 +29,9 @@ from app.repositorio import Registro
 # "quanto custa?"). Esperar um pouco deixa o agente responder tudo de uma vez,
 # e não uma resposta para cada mensagem.
 ESPERA_SEGUNDOS = 6
+# Teto da leitura da conversa inteira: uma conversa de WhatsApp com um lead
+# não chega perto disso, e o teto impede uma leitura sem fim.
+MAX_MENSAGENS_DA_CONVERSA = 1000
 
 
 # Retomada depois do LIGAR AGENTE: o lead esperou, então a resposta começa
@@ -84,11 +88,17 @@ async def processar(
             return
 
         limite = ler_limite_historico()
-        # Lê além do histórico para caber também as mensagens novas do lead.
-        registros = await _banco(repositorio.ultimas_mensagens, telefone, limite * 2)
+        # A conversa inteira (até o teto), e não só o que vai para a IA: se a
+        # explicação já saiu e onde começa a contagem de valor dependem do
+        # começo da conversa, que numa conversa longa fica fora do corte.
+        registros = await _banco(repositorio.ultimas_mensagens, telefone, MAX_MENSAGENS_DA_CONVERSA)
         historico, novas = separar_novas(registros, mensagem.wamid, limite)
         if not novas:
             return
+        historico_completo, _ = separar_novas(registros, mensagem.wamid, MAX_MENSAGENS_DA_CONVERSA)
+
+        # O nome do perfil só serve à abertura: fora dela, nem vai ao banco.
+        perfil = await _perfil(telefone, numero) if precisa_de_abertura(historico_completo) else None
 
         # respond é síncrono (SDK da OpenAI); to_thread não trava o loop
         # enquanto a IA pensa, e leva junto o contexto com o consumo.
@@ -96,7 +106,7 @@ async def processar(
         try:
             with metricas.medir(consumo):
                 turno = await asyncio.to_thread(
-                    respond,
+                    partial(respond, perfil=perfil, momento=momento, historico_completo=historico_completo),
                     [descrever(r.tipo, r.texto) for r in novas],
                     historico,
                     llm,
@@ -252,9 +262,17 @@ def _respondida_pelo_proprio_processamento(pendente: Pendente, momento: datetime
 
 
 def com_desculpa(baloes: Sequence[str]) -> list[str]:
-    """Põe a desculpa pela demora no começo; no primeiro contato, depois da apresentação."""
+    """Põe a desculpa pela demora no começo; no primeiro contato, depois da apresentação.
+
+    Na abertura do roteiro, entra antes da pergunta que a fecha ("Podemos
+    conversar por aqui?"), depois de o agente dizer quem é.
+    """
     baloes = list(baloes)
-    posicao = 1 if baloes[:1] == [APRESENTACAO] else 0
+    fechamentos = roteiro.ultimo_balao_da_abertura()
+    if baloes[:1] == [APRESENTACAO]:
+        posicao = 1
+    else:
+        posicao = next((i for i, b in enumerate(baloes) if b in fechamentos), 0)
     return [*baloes[:posicao], DESCULPA, *baloes[posicao:]]
 
 
@@ -351,6 +369,15 @@ async def _salvar_lead(
         print(f"Falha ao gravar a ficha do lead: {_resumo_do_erro(erro)} {numero}")
         return
     print(f"Ficha do lead: campos={','.join(gravados)} {numero}")
+
+
+async def _perfil(telefone: str, numero: str) -> str | None:
+    """Nome do perfil do WhatsApp; falha ao ler não impede a abertura, que vai sem nome."""
+    try:
+        return await _banco(repositorio.nome_do_lead, telefone)
+    except Exception as erro:
+        print(f"Abertura: nome do lead não lido ({_resumo_do_erro(erro)}), vai sem nome {numero}")
+        return None
 
 
 async def _ainda_e_a_vez(mensagem: Mensagem, numero: str, retomada: bool = False) -> bool:

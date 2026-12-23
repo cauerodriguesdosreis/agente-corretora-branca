@@ -5,13 +5,17 @@ llm=None) devolve um Turno com .text e .handoff.
 
 Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
 1. check_inbound nas mensagens novas do lead. Com motivo de passagem, a IA
-   nem é chamada: quem continua é a corretora.
+   nem é chamada: quem continua é a corretora. Sem passagem, no primeiro
+   contato vai a abertura fixa do roteiro (app/roteiro.py), também sem IA.
 2. IA com o prompt de sistema, o histórico e as mensagens novas, podendo
    consultar as ferramentas (app/ferramentas.py) por até MAX_RODADAS_FERRAMENTAS
    rodadas; na seguinte, tool_choice "none" obriga a responder em texto.
    passar_para_corretora válida encerra o turno: vai a ponte do motivo.
    insistiu_em_valor só vale da 3ª pergunta de valor do lead em diante (ou
    na 2ª com recusa dos caminhos); antes, o erro volta para a IA.
+   explicar_programa válida também: vai a explicação de roteiro.md, com o
+   balão da IA antes, se houver. Pergunta 3 sem a ferramenta, com a
+   explicação ainda não enviada, vira a explicação (com_explicacao).
    registrar_lead só confere os dados do lead; quem grava é o atendimento,
    com o Turno.lead. Uma rodada só dela não gasta as MAX_RODADAS_FERRAMENTAS
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
@@ -30,26 +34,22 @@ import re
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol
 
-from app import ferramentas, metricas
+from app import ferramentas, metricas, roteiro
 from app import llm as llm_modulo
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
 from app.privacidade import remover_cpf
-from app.prompts import CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
+from app.prompts import BOAS_VINDAS, CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
 
 MAX_BALOES = 3
-# Primeiro balão da conversa, fixo e fora do limite de MAX_BALOES. Pelo
-# código, e não pelo prompt: a IA ora esquecia, ora se apresentava de novo
-# no meio da conversa.
+# Antes da ponte, quando a passagem vem já na primeira mensagem (MEI,
+# restrição, pedido de falar com ela): fixa e fora do limite de MAX_BALOES.
+# Sem passagem, o primeiro contato recebe a abertura do roteiro.
 APRESENTACAO = (
     "Oie! Aqui é o Cauê, assistente virtual da Corretora Branca 😊 "
     "Se preferir falar direto com ela, é só me pedir!"
-)
-AVISO_DA_APRESENTACAO = (
-    "Esta é a sua primeira resposta. Logo antes dela, o sistema manda ao lead: "
-    f'"{APRESENTACAO}". Não cumprimente nem agradeça o contato: comece pelo que o '
-    "lead perguntou ou pela pergunta 1 do roteiro."
 )
 # Uma rodada costuma bastar (ex.: regiões); duas cobrem "regiões e horários".
 # Mais que isso é a IA andando em círculo, e cada rodada é uma requisição a
@@ -75,6 +75,23 @@ CONSULTAR_DOCUMENTOS = "consultar_documentos"
 ABERTURA_DA_LISTA = "Maravilha! Vou te passar o que é necessário:"
 # Única pergunta depois da lista: a IA emendava a pergunta 5 depois dela.
 FECHAMENTO_DA_LISTA = "Consegue me mandar por aqui mesmo?"
+# Resposta à pergunta 1 que já conta um contato anterior ("já fiz análise e
+# reprovou por restrição"): se ela mesma passa a conversa, a IA não roda e o
+# código anota o contato, com o texto do lead como motivo.
+_PERGUNTA_1 = "primeiro contato"
+_CONTATO_ANTERIOR = re.compile(
+    r"\bja (fiz|visitei|fui|conversei|falei|mandei|enviei|tive|passei|tentei|dei entrada)\b"
+    r"|\boutr[oa]s? (corretor|corretora|imobiliaria)|\breprov"
+)
+MAX_MOTIVO_NA_PASSAGEM = 200
+# Pergunta 3 com as palavras do roteiro ou parecidas: "apenas em seu nome",
+# "juntar a renda com mais alguém".
+_PERGUNTA_3 = re.compile(
+    r"\b(apenas|so|somente) (em|no) seu nome\b|\bjuntar (a |sua )?renda com (mais alguem|outra pessoa|alguem)"
+)
+# Uma frase com a pontuação do fim: só a que termina em "?" é pergunta.
+# "Pode juntar a renda com mais alguém sim" é resposta, não a pergunta 3.
+_FRASE = re.compile(r"[^.!?\n]+[.!?]*")
 # Trecho entre parênteses, com o espaço antes ("a CNH (ou outro documento com foto)").
 _PARENTESE = re.compile(r"[ \t]*\([^()\n]*\)")
 
@@ -121,30 +138,48 @@ def respond(
     llm: llm_modulo.ClienteLLM | None = None,
     has_attachment: bool = False,
     limite_historico: int | None = None,
+    *,
+    perfil: str | None = None,
+    momento: datetime | None = None,
+    historico_completo: Sequence[MensagemDaConversa] | None = None,
 ) -> Turno:
     """Responde às mensagens novas do lead (as que ainda não tiveram resposta).
 
     history são as mensagens anteriores da conversa, em ordem; só as últimas
     limite_historico (padrão: LLM_MAX_HISTORY_MESSAGES) vão para a IA. has_attachment indica imagem ou documento
-    entre as mensagens novas.
+    entre as mensagens novas. perfil é o nome do WhatsApp do lead e momento,
+    a hora do envio: só a abertura usa (padrão: sem nome, agora).
+    historico_completo é a conversa inteira antes das novas (padrão: history):
+    se a explicação já saiu e as perguntas de valor desde a abertura
+    dependem do começo dela, que o corte do histórico deixa de fora.
     """
+    conversa_inteira = historico_completo if historico_completo is not None else history or ()
     if has_attachment:
         return _passagem(HandoffReason.DOCUMENTS, history or ())
+    na_pergunta_1 = responde_a_pergunta_1(history or ())
     for texto in messages:
-        motivo = check_inbound(texto)
+        motivo = check_inbound(texto, answering_question_1=na_pergunta_1)
         if motivo is not None:
-            return _passagem(motivo, history or ())
+            return _passagem(motivo, history or (), lead=contato_na_resposta_a_pergunta_1(messages, history or ()))
+    if precisa_de_abertura(conversa_inteira):
+        return _abertura(conversa_inteira, perfil, momento)
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
-    # Histórico inteiro, e não só o que vai para a IA: a 3ª pergunta de valor
-    # conta as do começo da conversa.
-    do_lead = [m.texto for m in history or () if m.autor == "lead"] + list(messages)
-    conversa = _conversar(cliente, _montar_chat(messages, history or (), limite), do_lead, messages)
+    do_lead = textos_do_lead_que_contam(conversa_inteira, messages)
+    ja_explicou = explicacao_enviada(conversa_inteira)
+    conversa = _conversar(cliente, _montar_chat(messages, history or (), limite), do_lead, messages, ja_explicou)
     extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
     if conversa.passagem is not None:
         return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
+    if conversa.explicacao:
+        return _explicacao(conversa.texto, history or (), extras)
     rascunho = normalizar_saida(conversa.texto)
+    if not ja_explicou and faz_pergunta_3(rascunho):
+        # A explicação é texto fixo: a da IA, com a pergunta 3, não sai.
+        print("Explicação: pergunta 3 sem a ferramenta, a sequência vai no lugar")
+        baloes = roteiro.explicacao()
+        return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
     sem_parenteses = tirar_parenteses(rascunho)
     if sem_parenteses != rascunho:
         # Só o fato: o trecho tirado é texto da IA sobre o lead.
@@ -162,9 +197,73 @@ def respond(
         return _passagem(HandoffReason.BLOCKED_DRAFT, history or (), rule=verificacao.rule, **extras)
 
     baloes = separar_baloes(rascunho)
-    if baloes and primeiro_contato(history or ()):
-        baloes = [APRESENTACAO, *baloes]
     return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
+
+
+def _explicacao(texto: str, history: Sequence[MensagemDaConversa], extras: dict[str, Any]) -> Turno:
+    """Balão da IA (resposta a uma pergunta do lead), se houver, e a explicação fixa.
+
+    O balão passa pelas mesmas regras de qualquer resposta: sem parêntese,
+    sem a pergunta 3 (que já fecha a explicação) e pelo check_outbound;
+    bloqueado, vai a ponte do rascunho bloqueado.
+    """
+    previa = tirar_parenteses(normalizar_saida(texto))
+    antes = [b for b in (tirar_pergunta_3(b) for b in separar_baloes(previa)) if b]
+    verificacao = check_outbound("\n\n".join(antes))
+    if not verificacao.allowed:
+        return _passagem(HandoffReason.BLOCKED_DRAFT, history, rule=verificacao.rule, **extras)
+    baloes = [*antes, *roteiro.explicacao()]
+    return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
+
+
+def textos_do_lead_que_contam(history: Sequence[MensagemDaConversa], messages: Sequence[str | None]) -> list[str | None]:
+    """Mensagens do lead para contar as perguntas de valor (insistiu_em_valor).
+
+    Histórico inteiro, e não só o que vai para a IA: a 3ª pergunta conta as
+    do começo da conversa. Mas só depois da abertura: a pergunta feita antes
+    dela ainda não teve resposta, e o lead que pergunta de novo depois da
+    abertura está na 1ª. Conversa sem abertura (de antes do roteiro) conta
+    tudo.
+    """
+    fim_da_abertura = roteiro.ultimo_balao_da_abertura()
+    inicio = next(
+        (i + 1 for i, m in enumerate(history) if m.autor == "agente" and m.texto in fim_da_abertura),
+        0,
+    )
+    return [m.texto for m in history[inicio:] if m.autor == "lead"] + list(messages)
+
+
+def explicacao_enviada(history: Sequence[MensagemDaConversa]) -> bool:
+    """A explicação já saiu nesta conversa (uma vez só)."""
+    return roteiro.explicacao_enviada([m.texto for m in history if m.autor == "agente"])
+
+
+def faz_pergunta_3(texto: str) -> bool:
+    """O texto pergunta se o financiamento é só no nome dele ou juntando renda (pergunta 3).
+
+    Só numa frase que termina em "?": a resposta "pode juntar a renda com
+    mais alguém sim" não é a pergunta.
+    """
+    return any(_e_pergunta_3(frase.group()) for frase in _FRASE.finditer(texto))
+
+
+def tirar_pergunta_3(balao: str) -> str:
+    """O balão sem a frase da pergunta 3, que já fecha a explicação; o resto fica."""
+    resto = _FRASE.sub(lambda frase: "" if _e_pergunta_3(frase.group()) else frase.group(), balao)
+    return "\n".join(" ".join(linha.split()) for linha in resto.splitlines() if linha.strip())
+
+
+def _e_pergunta_3(frase: str) -> bool:
+    return frase.rstrip().endswith("?") and bool(_PERGUNTA_3.search(_dobrar(frase)))
+
+
+def _abertura(history: Sequence[MensagemDaConversa], perfil: str | None, momento: datetime | None) -> Turno:
+    """Abertura fixa do roteiro, sem IA. O que o lead perguntou fica para o turno seguinte."""
+    depois_da_boas_vindas = any(_e_boas_vindas(m) for m in history)
+    baloes = roteiro.abertura(
+        roteiro.primeiro_nome(perfil), momento or datetime.now(SAO_PAULO), depois_da_boas_vindas
+    )
+    return Turno(text="\n\n".join(baloes), baloes=baloes)
 
 
 def _passagem(
@@ -207,6 +306,44 @@ def normalizar_saida(texto: str) -> str:
     return _ESPACO_NO_FIM_DA_LINHA.sub("", texto.translate(_TROCAS)).strip()
 
 
+def responde_a_pergunta_1(history: Sequence[MensagemDaConversa]) -> bool:
+    """A última fala do agente foi a pergunta 1 (já visitou, fez análise ou é o primeiro contato)."""
+    ultima = next((m for m in reversed(history) if m.autor == "agente"), None)
+    return ultima is not None and _PERGUNTA_1 in _dobrar(ultima.texto or "")
+
+
+def contato_na_resposta_a_pergunta_1(
+    messages: Sequence[str], history: Sequence[MensagemDaConversa]
+) -> dict[str, Any] | None:
+    """Contato anterior contado na resposta à pergunta 1, para a passagem que não chama a IA.
+
+    Só quando a última fala do agente foi a pergunta 1. O motivo é o texto do
+    lead, sem CPF e curto, porque vai no alerta da corretora.
+    """
+    if not responde_a_pergunta_1(history):
+        return None
+    texto = " ".join(" ".join(messages).split())
+    if not _CONTATO_ANTERIOR.search(_dobrar(texto)):
+        return None
+    motivo = remover_cpf(texto)
+    if len(motivo) > MAX_MOTIVO_NA_PASSAGEM:
+        motivo = motivo[: MAX_MOTIVO_NA_PASSAGEM - 1].rstrip() + "…"
+    return {"contato_anterior": True, "motivo_contato_anterior": motivo}
+
+
+def precisa_de_abertura(history: Sequence[MensagemDaConversa]) -> bool:
+    """Ninguém da corretora falou ainda, fora a boas-vindas da noite.
+
+    Quem recebeu só a boas-vindas recebe a abertura de manhã, sem a
+    apresentação (abertura_depois_da_boas_vindas).
+    """
+    return not any(m.autor in ("agente", "corretora") and not _e_boas_vindas(m) for m in history)
+
+
+def _e_boas_vindas(mensagem: MensagemDaConversa) -> bool:
+    return mensagem.autor == "agente" and mensagem.texto == BOAS_VINDAS
+
+
 def primeiro_contato(history: Sequence[MensagemDaConversa]) -> bool:
     """Nem o agente nem a corretora falaram ainda nesta conversa.
 
@@ -223,6 +360,10 @@ class _Conversa:
     # Rodadas de ferramentas que houve, inclusive a só de registro.
     rodadas: int = 0
     passagem: dict[str, str] | None = None
+    # explicar_programa válida: o turno acaba e vai a explicação fixa.
+    explicacao: bool = False
+    # A explicação já saiu na conversa: explicar_programa volta erro.
+    ja_explicou: bool = False
     lead: dict[str, Any] = field(default_factory=dict)
     # Linhas que consultar_documentos devolveu neste turno, sem repetir.
     documentos: list[str] = field(default_factory=list)
@@ -236,6 +377,7 @@ def _conversar(
     chat: list[dict[str, Any]],
     do_lead: Sequence[str | None] = (),
     novas: Sequence[str | None] = (),
+    ja_explicou: bool = False,
 ) -> _Conversa:
     """Chama a IA, executa as ferramentas que ela pedir e devolve o texto final.
 
@@ -246,11 +388,11 @@ def _conversar(
     LimiteDoProvedor e RespostaIncompleta sobem sem tratamento, como antes:
     quem chama (app/atendimento.py) registra e não responde.
     """
-    conversa = _Conversa(do_lead=do_lead, novas=novas)
+    conversa = _Conversa(do_lead=do_lead, novas=novas, ja_explicou=ja_explicou)
     # Rodadas que contam para MAX_RODADAS_FERRAMENTAS.
     contadas = 0
     so_de_registro = 0
-    while conversa.passagem is None:
+    while conversa.passagem is None and not conversa.explicacao:
         escolha = "auto" if contadas < MAX_RODADAS_FERRAMENTAS else "none"
         # As ferramentas vão mesmo com "none": há provedor que recusa mensagens
         # role "tool" num pedido sem tools.
@@ -277,6 +419,9 @@ def _conversar(
             resultado = _executar(chamada, conversa)
             chat.append({"role": "tool", "tool_call_id": chamada.id, "content": resultado})
             conversa.passagem = conversa.passagem or ferramentas.pedido_de_passagem(chamada.function.name, resultado)
+            conversa.explicacao = conversa.explicacao or ferramentas.pedido_de_explicacao(
+                chamada.function.name, resultado
+            )
     if conversa.nomes:
         # Só nomes e contagem: argumentos e resultados podem trazer dados do lead.
         print(f"Ferramentas: rodadas={conversa.rodadas} chamadas={','.join(conversa.nomes)}")
@@ -288,7 +433,14 @@ def _conversar(
 def _executar(chamada: Any, conversa: _Conversa) -> str:
     """Executa uma tool_call, anota o nome para o log e junta os dados do lead."""
     nome = chamada.function.name
-    resultado = ferramentas.executar(nome, chamada.function.arguments)
+    if nome == ferramentas.EXPLICAR_PROGRAMA and conversa.ja_explicou:
+        # Uma vez por conversa: o erro volta para a IA seguir o roteiro.
+        resultado = json.dumps(
+            {"erro": "a explicação já foi enviada nesta conversa: siga o roteiro da pergunta seguinte"},
+            ensure_ascii=False,
+        )
+    else:
+        resultado = ferramentas.executar(nome, chamada.function.arguments)
     pedido = ferramentas.pedido_de_passagem(nome, resultado)
     if pedido is not None and pedido["passagem"] == ferramentas.INSISTIU_EM_VALOR:
         # A IA passava na 1ª pergunta de valor; quem conta é o código. O erro
@@ -467,24 +619,26 @@ def _montar_chat(
     # O prompt de sistema vai sempre; o corte é só no histórico, que é o que
     # cresce e estoura o limite de entrada do provedor.
     # remover_cpf de novo aqui: conversa gravada antes da regra ainda tem CPF.
-    chat = [{"role": "system", "content": mensagem_de_sistema(primeiro_contato(history))}]
+    chat = [{"role": "system", "content": mensagem_de_sistema()}]
     for anterior in list(history)[-limite:]:
         chat.append(_para_chat(anterior))
     chat.extend({"role": "user", "content": remover_cpf(texto)} for texto in messages)
     return chat
 
 
-def mensagem_de_sistema(primeiro: bool = False) -> str:
+def mensagem_de_sistema() -> str:
     """Prompt do arquivo mais a data de hoje, no fuso de São Paulo.
 
     Sem a data, a IA não sabe que dia é: dizia "amanhã, segunda" numa
     quarta. O relógio é o mesmo das ferramentas (ferramentas.agora).
-    No primeiro contato vai também o aviso da apresentação: sem ver o texto
-    dela, a IA não sabe que o lead já foi cumprimentado e abria com outro "Oi!".
+    O lançamento do anúncio vem de roteiro.md, para trocar o anúncio num
+    lugar só.
     """
     hoje = ferramentas.agora().astimezone(SAO_PAULO)
-    texto = f"{prompt_do_sistema()}\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
-    return f"{texto}\n\n{AVISO_DA_APRESENTACAO}" if primeiro else texto
+    return (
+        f"{prompt_do_sistema()}\n\nLançamento do anúncio de agora: {roteiro.lancamento()}."
+        f"\n\nHoje é {ferramentas.NOMES_DIAS[hoje.weekday()]}, {hoje:%d/%m/%Y}."
+    )
 
 
 def _para_chat(mensagem: MensagemDaConversa) -> dict[str, str]:

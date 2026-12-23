@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import atendimento, repositorio
+from app import atendimento, repositorio, roteiro
 from app.agent import APRESENTACAO
 from app.atendimento import (
     BOAS_VINDAS,
@@ -68,6 +68,9 @@ class BancoFalso:
         # retomada da manhã: o dia marcado no controle_agente e as pendentes
         self.manha: date | None = None
         self.pendentes: tuple = ()
+        # Nome do perfil do WhatsApp por telefone (leads.nome).
+        self.nomes: dict[str, str] = {}
+        self.falhar_no_nome = False
 
     def executar(self, funcao, *args):
         return getattr(self, funcao.__name__)(*args)
@@ -78,6 +81,17 @@ class BancoFalso:
         self.linhas.append(Linha(telefone, wamid, "lead", tipo, texto, self.relogio))
         self.estados.setdefault(telefone, "agente")
         return Mensagem(wamid, telefone, "lead", tipo, texto, None, None, None)
+
+    def ja_abriu(self, telefone=LEAD):
+        """Lead que já escreveu e recebeu a abertura: o próximo turno vai para a IA."""
+        self.gravar_do_lead("Oi", telefone=telefone)
+        for i, balao in enumerate(roteiro.abertura(None, DE_DIA)):
+            self.registrar_envio(telefone, f"abertura{i}.{telefone}", balao)
+
+    def nome_do_lead(self, telefone):
+        if self.falhar_no_nome:
+            raise RuntimeError("banco fora do ar")
+        return self.nomes.get(telefone)
 
     def situacao(self, telefone):
         da_conversa = [l for l in self.linhas if l.telefone == telefone]
@@ -216,19 +230,45 @@ def atender(ia, envio):
 # --- caminho feliz -------------------------------------------------------------
 
 
-async def test_cada_balao_vira_uma_mensagem_gravada_com_o_wamid(banco, ia, envio, atender):
+async def test_primeiro_contato_recebe_a_abertura_sem_chamar_a_ia(banco, ia, envio, atender):
+    banco.nomes[LEAD] = "ERICK Souza"
+
     await atender(banco.gravar_do_lead("Oi, vi o anúncio"))
 
-    # Primeiro contato: a apresentação fixa vem antes dos balões da IA.
-    assert envio.enviados == [
-        (LEAD, APRESENTACAO),
-        (LEAD, "Maravilha! 😊"),
-        (LEAD, "Você já fez análise de crédito?"),
-    ]
-    assert banco.do_agente() == [
-        ("wamid.agente1", APRESENTACAO),
-        ("wamid.agente2", "Maravilha! 😊"),
-        ("wamid.agente3", "Você já fez análise de crédito?"),
+    abertura = roteiro.abertura("Erick", DE_DIA)
+    assert abertura[0] == "Olá Erick, bom dia!"
+    assert ia.chamadas == []
+    assert envio.enviados == [(LEAD, b) for b in abertura]
+    assert banco.do_agente() == [(f"wamid.agente{i + 1}", b) for i, b in enumerate(abertura)]
+
+
+async def test_falha_ao_ler_o_nome_nao_impede_a_abertura(banco, envio, atender, capsys):
+    banco.falhar_no_nome = True
+
+    await atender(banco.gravar_do_lead("Oi"))
+
+    assert envio.enviados[0] == (LEAD, "Olá, bom dia!")
+    assert f"Abertura: nome do lead não lido (RuntimeError), vai sem nome {NUMERO_MASCARADO}" in capsys.readouterr().out
+
+
+async def test_nome_so_e_lido_na_abertura(banco, envio, atender):
+    banco.ja_abriu()
+    banco.falhar_no_nome = True
+
+    await atender(banco.gravar_do_lead("Primeiro contato"))
+
+    assert [t for _, t in envio.enviados] == ["Maravilha! 😊", "Você já fez análise de crédito?"]
+
+
+async def test_cada_balao_vira_uma_mensagem_gravada_com_o_wamid(banco, ia, envio, atender):
+    banco.ja_abriu()
+
+    await atender(banco.gravar_do_lead("Primeiro contato"))
+
+    assert envio.enviados == [(LEAD, "Maravilha! 😊"), (LEAD, "Você já fez análise de crédito?")]
+    assert banco.do_agente()[-2:] == [
+        ("wamid.agente1", "Maravilha! 😊"),
+        ("wamid.agente2", "Você já fez análise de crédito?"),
     ]
 
 
@@ -236,12 +276,12 @@ async def test_o_que_ja_foi_respondido_vai_como_historico(banco, ia, envio, aten
     await atender(banco.gravar_do_lead("Oi"))
     await atender(banco.gravar_do_lead("Primeiro contato"))
 
-    chat = ia.chamadas[1]
-    assert [m["role"] for m in chat] == ["system", "user", "assistant", "assistant", "assistant", "user"]
-    assert chat[2] == {"role": "assistant", "content": APRESENTACAO}
+    (chat,) = ia.chamadas
+    assert [m["role"] for m in chat] == ["system", "user", "assistant", "assistant", "assistant", "assistant", "user"]
+    assert [m["content"] for m in chat[2:6]] == roteiro.abertura(None, DE_DIA)
     assert chat[-1] == {"role": "user", "content": "Primeiro contato"}
-    # Na segunda resposta o agente já se apresentou: só os balões da IA.
-    assert [texto for _, texto in envio.enviados[3:]] == ["Maravilha! 😊", "Você já fez análise de crédito?"]
+    # Na segunda resposta a abertura já saiu: só os balões da IA.
+    assert [texto for _, texto in envio.enviados[4:]] == ["Maravilha! 😊", "Você já fez análise de crédito?"]
 
 
 async def test_espera_o_tempo_configurado(banco, ia, envio, monkeypatch):
@@ -260,6 +300,7 @@ async def test_espera_o_tempo_configurado(banco, ia, envio, monkeypatch):
 
 
 async def test_mensagem_mais_nova_responde_e_a_anterior_desiste(banco, ia, envio, atender):
+    banco.ja_abriu()
     primeira = banco.gravar_do_lead("Oi")
     segunda = banco.gravar_do_lead("Quanto custa o apartamento?")
 
@@ -269,15 +310,16 @@ async def test_mensagem_mais_nova_responde_e_a_anterior_desiste(banco, ia, envio
 
     await atender(segunda)
     (chat,) = ia.chamadas
-    assert chat[1:] == [
+    assert chat[-2:] == [
         {"role": "user", "content": "Oi"},
         {"role": "user", "content": "Quanto custa o apartamento?"},
     ]
-    assert len(envio.enviados) == 3  # apresentação + 2 balões
+    assert len(envio.enviados) == 2
 
 
 async def test_mensagem_que_chega_durante_a_ia_cancela_o_envio(banco, envio, atender, monkeypatch):
     ia = IAFalsa(ao_responder=lambda: banco.gravar_do_lead("Moro em Interlagos"))
+    banco.ja_abriu()
 
     await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
 
@@ -382,12 +424,13 @@ async def test_imagem_do_lead_passa_para_a_corretora(banco, ia, envio, atender):
 
 async def test_rascunho_bloqueado_nao_e_enviado_e_vai_a_ponte(banco, envio, atender, capsys):
     ia = IAFalsa("Fica em R$ 230.000, e a parcela em 800 por mês 😊")
+    banco.ja_abriu()
 
     await processar(banco.gravar_do_lead("Quanto custa?"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
 
-    baloes = [APRESENTACAO, *ponte(HandoffReason.BLOCKED_DRAFT)]
+    baloes = ponte(HandoffReason.BLOCKED_DRAFT)
     assert [texto for _, texto in envio.enviados] == baloes
-    assert [texto for _, texto in banco.do_agente()] == baloes
+    assert [texto for _, texto in banco.do_agente()][-len(baloes):] == baloes
     assert banco.estados[LEAD] == "corretora"
     log = capsys.readouterr().out
     assert f"Passagem para a corretora: rascunho_bloqueado regra=currency_amount {NUMERO_MASCARADO}" in log
@@ -509,12 +552,13 @@ async def test_mensagem_gravada_durante_o_envio_ainda_e_respondida(banco, envio,
         return await envio(para, texto)
 
     ia = IAFalsa()
+    banco.ja_abriu()
     await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=enviar_e_lead_escreve, agora=lambda: DE_DIA)
-    assert len(envio.enviados) == 3  # apresentação + 2 balões
+    assert len(envio.enviados) == 2
 
     await atender(segunda["mensagem"])
 
-    assert len(envio.enviados) == 5
+    assert len(envio.enviados) == 4
 
 
 async def test_resposta_incompleta_da_ia_nao_e_enviada(banco, envio, capsys):
@@ -524,6 +568,7 @@ async def test_resposta_incompleta_da_ia_nao_e_enviada(banco, envio, capsys):
         def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
             raise RespostaIncompleta("length")
 
+    banco.ja_abriu()
     await processar(banco.gravar_do_lead("Oi"), espera=0, llm=IACortada(), enviar=envio, agora=lambda: DE_DIA)
 
     assert envio.enviados == []
@@ -538,6 +583,7 @@ async def test_limite_do_provedor_vai_para_o_log_e_nao_responde(banco, envio, ca
         def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
             raise LimiteDoProvedor(motivo, status, len(mensagens))
 
+    banco.ja_abriu()
     await processar(
         banco.gravar_do_lead("Quero saber do apartamento"),
         espera=0,
@@ -551,7 +597,8 @@ async def test_limite_do_provedor_vai_para_o_log_e_nao_responde(banco, envio, ca
     assert envio.enviados == []
     assert banco.estados[LEAD] == "agente"
     log = capsys.readouterr().out
-    assert f"motivo={motivo} status={status} mensagens_enviadas=2 historico=0 novas=1 {NUMERO_MASCARADO}" in log
+    # Prompt, "Oi" e os 4 balões da abertura no histórico, e a mensagem nova.
+    assert f"motivo={motivo} status={status} mensagens_enviadas=7 historico=5 novas=1 {NUMERO_MASCARADO}" in log
     assert "apartamento" not in log
     assert LEAD not in log
 
@@ -577,12 +624,13 @@ async def test_desligado_nao_chama_a_ia_nem_envia(banco, ia, envio, atender, cap
 
 async def test_desligar_entre_a_ia_e_o_envio_impede_o_envio(banco, envio):
     ia = IAFalsa(ao_responder=lambda: setattr(banco, "ligado", False))
+    banco.ja_abriu()
 
     await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
 
     assert len(ia.chamadas) == 1
     assert envio.enviados == []
-    assert banco.do_agente() == []
+    assert len(banco.do_agente()) == 4  # só a abertura de antes
 
 
 async def test_desligar_entre_baloes_para_no_balao_seguinte(banco, ia, envio):
@@ -590,10 +638,11 @@ async def test_desligar_entre_baloes_para_no_balao_seguinte(banco, ia, envio):
         banco.ligado = False
         return await envio(para, texto)
 
+    banco.ja_abriu()
     await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=enviar_e_desligar, agora=lambda: DE_DIA)
 
-    assert envio.enviados == [(LEAD, APRESENTACAO)]
-    assert banco.do_agente() == [("wamid.agente1", APRESENTACAO)]
+    assert envio.enviados == [(LEAD, "Maravilha! 😊")]
+    assert banco.do_agente()[-1] == ("wamid.agente1", "Maravilha! 😊")
 
 
 async def test_desligado_fora_do_horario_nao_manda_boas_vindas(banco, envio, atender):
@@ -655,6 +704,9 @@ def _pendente_de(mensagem: Mensagem) -> Pendente:
 def test_desculpa_vem_antes_da_resposta_e_depois_da_apresentacao():
     assert com_desculpa(["Oi"]) == [DESCULPA, "Oi"]
     assert com_desculpa([APRESENTACAO, "Oi"]) == [APRESENTACAO, DESCULPA, "Oi"]
+    # Na abertura, antes da pergunta que a fecha, depois de o agente dizer quem é.
+    abertura = roteiro.abertura("Ana", DE_DIA)
+    assert com_desculpa(abertura) == [*abertura[:-1], DESCULPA, abertura[-1]]
 
 
 async def test_retomada_responde_cada_conversa_com_desculpa(banco):
@@ -911,6 +963,7 @@ async def test_limite_do_provedor_registra_o_turno(banco, envio):
     from app.llm import LimiteDoProvedor
 
     ia = IAQueMede(erro=LimiteDoProvedor("limite_de_requisicoes", 429, 2))
+    banco.ja_abriu()
 
     await processar(banco.gravar_do_lead("Oi"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
 
@@ -922,6 +975,7 @@ async def test_limite_do_provedor_registra_o_turno(banco, envio):
 async def test_erro_da_ia_registra_o_turno_como_erro(banco, envio):
     from app.llm import RespostaIncompleta
 
+    banco.ja_abriu()
     await processar(
         banco.gravar_do_lead("Oi"), espera=0, llm=IAQueMede(erro=RespostaIncompleta("length")), enviar=envio, agora=lambda: DE_DIA
     )
@@ -1014,11 +1068,9 @@ async def test_ligar_de_manha_retoma_quem_recebeu_a_boas_vindas_sem_desculpa(ban
     await retomar([_pendente_noturno(mensagem, True)], espaco=0, espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
 
     # Sem DESCULPA e sem a apresentação: a boas-vindas já apresentou o agente.
-    assert envio.enviados[1:] == [(LEAD, "Tem sim em Interlagos! 😊")]
-    # A pergunta da noite é a mensagem nova, e a boas-vindas vai no histórico.
-    chat = ia.chamadas[0]
-    assert chat[-1] == {"role": "user", "content": "tem apartamento em Interlagos?"}
-    assert chat[-2] == {"role": "assistant", "content": BOAS_VINDAS}
+    # A abertura sai sem IA; a pergunta da noite fica para o turno seguinte.
+    assert ia.chamadas == []
+    assert envio.enviados[1:] == [(LEAD, b) for b in roteiro.abertura(None, DE_DIA, depois_da_boas_vindas=True)]
 
 
 async def test_desligado_sem_boas_vindas_retoma_com_desculpa(banco, envio):
@@ -1076,6 +1128,10 @@ async def de_manha(envio, agora=SEIS_E_UM):
     )
 
 
+def _abertura_de_manha():
+    return roteiro.abertura(None, SEIS_E_UM, depois_da_boas_vindas=True)
+
+
 def escreveu(banco, quando, telefone=LEAD, boas_vindas=True) -> Pendente:
     """Lead que escreveu em quando e, se boas_vindas, só recebeu a mensagem automática."""
     banco.relogio = quando
@@ -1103,8 +1159,8 @@ async def test_de_manha_responde_quem_escreveu_a_noite_uma_vez(banco, envio, man
     await de_manha(envio)
     await de_manha(envio)
 
-    # Recebeu a boas-vindas: sem desculpa e sem apresentação.
-    assert envio.enviados == [(LEAD, "Maravilha!")]
+    # Recebeu a boas-vindas: a abertura sem a apresentação, e sem desculpa.
+    assert envio.enviados == [(LEAD, b) for b in _abertura_de_manha()]
     assert not falta_retomada_da_manha(SEIS_E_UM)
     log = capsys.readouterr().out
     assert log.count("Retomada da manhã: 1 conversa(s)") == 1
@@ -1141,7 +1197,7 @@ async def test_de_manha_so_quem_o_modo_deixa_responder(banco, envio, manha, monk
 
     await de_manha(envio)
 
-    assert envio.enviados == [(OUTRO, "Maravilha!")]
+    assert envio.enviados == [(OUTRO, b) for b in _abertura_de_manha()]
 
 
 async def test_de_manha_deixa_de_fora_quem_passou_de_23h(banco, envio, manha):
@@ -1158,7 +1214,7 @@ async def test_de_manha_retoma_quem_escreveu_pouco_antes_das_6h(banco, envio, ma
 
     await de_manha(envio)
 
-    assert envio.enviados == [(LEAD, "Maravilha!")]
+    assert envio.enviados == [(LEAD, b) for b in _abertura_de_manha()]
 
 
 @pytest.mark.parametrize("hora, minuto, segundo", [(6, 0, 30), (5, 59, 56)])
@@ -1183,3 +1239,39 @@ async def test_falha_no_banco_de_manha_vai_para_o_log_e_tenta_de_novo(banco, env
 
     assert falta_retomada_da_manha(SEIS_E_UM)
     assert capsys.readouterr().out.strip() == "Falha na retomada da manhã: RuntimeError"
+
+
+async def test_retomada_de_primeiro_contato_poe_a_desculpa_dentro_da_abertura(banco, envio):
+    mensagem = banco.gravar_do_lead("Oi, vi o anúncio")
+    ia = IAFalsa()
+
+    await retomar([_pendente_noturno(mensagem, False)], espaco=0, espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    abertura = roteiro.abertura(None, DE_DIA)
+    assert ia.chamadas == []
+    assert [t for _, t in envio.enviados] == [*abertura[:-1], DESCULPA, abertura[-1]]
+
+
+# --- conversa longa: o corte do histórico não esconde a explicação ---------------
+
+
+async def test_conversa_longa_nao_repete_a_explicacao(banco, envio, monkeypatch):
+    # Mais de 30 mensagens depois da explicação: ela fica fora do corte que vai
+    # para a IA, mas a conversa inteira vem do banco e a pergunta 3 da IA não
+    # vira a explicação de novo.
+    monkeypatch.setenv("LLM_MAX_HISTORY_MESSAGES", "30")
+    banco.ja_abriu()
+    for i, balao in enumerate(roteiro.explicacao()):
+        banco.registrar_envio(LEAD, f"explicacao{i}", balao)
+    for i in range(17):
+        banco.gravar_do_lead(f"conversa {i}")
+        banco.registrar_envio(LEAD, f"resposta{i}", f"resposta {i}")
+    pergunta_3 = "Desculpa, não entendi: é só no seu nome ou vai juntar a renda com mais alguém?"
+    ia = IAFalsa(pergunta_3)
+
+    await processar(banco.gravar_do_lead("hã?"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
+
+    (chat,) = ia.chamadas
+    assert len(chat) == 32  # sistema, 30 do histórico e a nova
+    assert not any(m["content"] == roteiro.explicacao()[0] for m in chat)
+    assert [t for _, t in envio.enviados] == [pergunta_3]

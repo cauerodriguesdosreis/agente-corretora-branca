@@ -211,6 +211,15 @@ _DENIED_MEI = re.compile(
     rf" ({_MEI}|cnpj)\b( ou ({_MEI}|cnpj)\b)*"
 )
 
+# "ja mandei meus documentos pra outro corretor": the documents went to someone
+# else (a previous contact), not to us. Removed before the search, so "mandei
+# meus documentos" and "mandei pra outro corretor, segue o RG" still hand off.
+_SENT_ELSEWHERE = re.compile(
+    r"\b(enviei|mandei|entreguei|passei)\b[^.!?\n]{0,60}?"
+    r"\b(pra|para|pro|pros|pras|ao|a|com) (o |a |um |uma )?outr[oa]s? "
+    r"(corretor|corretora|corretores|corretoras|imobiliaria|imobiliarias|empresa|construtora|pessoa)\b"
+)
+
 # "nao quero falar com...", "nao precisa chamar...": not a request.
 _NOT_ASKED = _NOT_DENIED + r"(?<!\bnao quero )(?<!\bnao precisa )(?<!\bnao precisa me )"
 
@@ -219,6 +228,11 @@ _PERSON = (
     r"(a |o |um |uma |alguma |algum )?(propria |proprio )?"
     r"(corretora|corretor|branca|atendente|humano|humana|pessoa de verdade|pessoa real|alguem)\b"
 )
+
+# Verbs of the documents hand-off: sending now or later, and sent before.
+_SENDING_NOW = r"segue|seguem|vou mandar|vou enviar|to mandando|estou mandando|estou enviando"
+_SENT_BEFORE = r"enviei|mandei|entreguei"
+_DOCUMENT = r"\b(documentos?|rg|cpf|holerites?|comprovantes?|extratos?|ctps|carteira de trabalho)\b"
 
 HANDOFF_PATTERNS: dict[HandoffReason, str] = {
     HandoffReason.NAME_RESTRICTION: (
@@ -260,19 +274,30 @@ HANDOFF_PATTERNS: dict[HandoffReason, str] = {
         rf"|{_NOT_ASKED}\b(chama|chame|chamar) {_PERSON}"
     ),
     # Sending documents hands off; asking which documents are needed does not.
-    HandoffReason.DOCUMENTS: (
-        r"\b(segue|seguem|enviei|mandei|vou mandar|vou enviar|to mandando|estou mandando|estou enviando)\b"
-        r".*\b(documentos?|rg|cpf|holerites?|comprovantes?|extratos?|ctps|carteira de trabalho)\b"
-    ),
+    HandoffReason.DOCUMENTS: rf"\b({_SENDING_NOW}|{_SENT_BEFORE})\b.*{_DOCUMENT}",
 }
 
+# Answering question 1 ("já visitou ou fez análise?"), "já enviei meus
+# documentos na outra vez" is a previous contact told in the past tense, not
+# documents sent to us: only sending now ("segue", "estou mandando") hands off.
+_DOCUMENTS_NOW = rf"\b({_SENDING_NOW})\b.*{_DOCUMENT}"
 
-def check_inbound(message: str, has_attachment: bool = False) -> HandoffReason | None:
-    """Return why the broker must take over, or None if the agent continues."""
+
+def check_inbound(
+    message: str, has_attachment: bool = False, answering_question_1: bool = False
+) -> HandoffReason | None:
+    """Return why the broker must take over, or None if the agent continues.
+
+    answering_question_1: the agent's last message was question 1 (previous
+    contact). Documents mentioned in the past tense then do not hand off;
+    an attachment, "segue" or "estou mandando" still do.
+    """
     if has_attachment:
         return HandoffReason.DOCUMENTS
-    text = _DENIED_MEI.sub(" ", _DENIED_RESTRICTION.sub(" ", normalize(message)))
+    text = _SENT_ELSEWHERE.sub(" ", _DENIED_MEI.sub(" ", _DENIED_RESTRICTION.sub(" ", normalize(message))))
     for reason, pattern in HANDOFF_PATTERNS.items():
+        if reason is HandoffReason.DOCUMENTS and answering_question_1:
+            pattern = _DOCUMENTS_NOW
         if re.search(pattern, text):
             return reason
     return None

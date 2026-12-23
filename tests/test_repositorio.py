@@ -17,6 +17,7 @@ import pytest
 from app.controle import Comando
 from app.eventos import ler_evento
 from app.repositorio import (
+    contato_anterior_do_lead,
     AVISO_SEM_CONTROLE,
     Manha,
     Registro,
@@ -318,6 +319,19 @@ def test_nome_do_lead(conexao, exemplo):
 
     assert nome_do_lead(conexao, msg.telefone) == msg.nome
     assert nome_do_lead(conexao, "+5511900000000") is None
+
+
+def test_contato_anterior_do_lead(conexao, exemplo):
+    msg = ler_evento(exemplo("inbound_texto"))
+    salvar_mensagem(conexao, msg)
+    assert contato_anterior_do_lead(conexao, msg.telefone) == (None, None)
+
+    atualizar_lead(conexao, msg.telefone, {"contato_anterior": True})
+    assert contato_anterior_do_lead(conexao, msg.telefone) == (True, None)
+    # O motivo contado depois atualiza e mantém o resto.
+    atualizar_lead(conexao, msg.telefone, {"motivo_contato_anterior": "reprovou por renda"})
+    assert contato_anterior_do_lead(conexao, msg.telefone) == (True, "reprovou por renda")
+    assert contato_anterior_do_lead(conexao, "+5511900000000") == (None, None)
 
 
 def test_agente_enviou_desde(conexao, exemplo):

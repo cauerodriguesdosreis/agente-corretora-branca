@@ -507,6 +507,29 @@ def test_registrar_lead_devolve_so_os_campos_enviados_ja_normalizados():
     assert resultado == {"registrado": {"vinculo": "clt", "renda_bruta": 3500.0, "regiao_atual": "Grajaú"}}
 
 
+def test_registrar_lead_contato_anterior_vira_booleano_e_motivo_sem_cpf():
+    assert registrar_lead(contato_anterior="Sim") == {"registrado": {"contato_anterior": True}}
+    assert registrar_lead(contato_anterior="não") == {"registrado": {"contato_anterior": False}}
+    assert registrar_lead(motivo_contato_anterior="  reprovou   por renda ") == {
+        "registrado": {"motivo_contato_anterior": "reprovou por renda", "contato_anterior": True}
+    }
+    motivo = registrar_lead(motivo_contato_anterior="mandei o cpf 529.982.247-25 e sumiram")
+    assert motivo["registrado"]["motivo_contato_anterior"] == "mandei o cpf [CPF removido] e sumiram"
+
+
+@pytest.mark.parametrize(
+    "argumentos, erro",
+    [
+        ({"contato_anterior": "talvez"}, "sim ou nao"),
+        ({"motivo_contato_anterior": "x" * 121}, "curto"),
+        ({"motivo_contato_anterior": "reprovou {nome}"}, "curto"),
+    ],
+)
+def test_registrar_lead_contato_anterior_invalido(argumentos, erro):
+    with pytest.raises(ValueError, match=erro):
+        registrar_lead(**argumentos)
+
+
 def test_registrar_lead_aceita_as_listas_sem_acento_e_com_espaco():
     resultado = registrar_lead(estagio="Já fez análise", composicao_renda="Composta", vinculo="servidor publico")
 
@@ -569,6 +592,7 @@ def test_schemas_batem_com_as_funcoes():
         "consultar_horarios_plantao",
         "passar_para_corretora",
         "registrar_lead",
+        "explicar_programa",
     ]
     for ferramenta in FERRAMENTAS:
         assert ferramenta["type"] == "function"
@@ -643,3 +667,31 @@ def test_erro_de_insistencia_conta_as_perguntas_e_a_recusa():
     # Recusa na 1ª não basta.
     assert "1ª pergunta" in ferramentas.erro_de_insistencia(recusa, recusa)
     assert "não perguntou valor" in ferramentas.erro_de_insistencia(["oi"], ["oi"])
+
+
+# --- explicar_programa ----------------------------------------------------------
+
+
+def test_explicar_programa_primeiro_contato_e_contato_anterior():
+    from app.ferramentas import explicar_programa, pedido_de_explicacao
+
+    assert explicar_programa("nao")["registrado"] == {"contato_anterior": False, "estagio": "primeiro_contato"}
+    assert explicar_programa("sim")["registrado"] == {"contato_anterior": True}
+    assert explicar_programa("sim", "reprovou por renda")["registrado"] == {
+        "contato_anterior": True,
+        "motivo_contato_anterior": "reprovou por renda",
+    }
+    # Sem contato anterior, o motivo não entra.
+    assert "motivo_contato_anterior" not in explicar_programa("nao", "qualquer")["registrado"]
+    resultado = executar("explicar_programa", '{"contato_anterior": "sim"}')
+    assert pedido_de_explicacao("explicar_programa", resultado)
+    assert ferramentas.dados_do_lead("explicar_programa", resultado) == {"contato_anterior": True}
+
+
+@pytest.mark.parametrize("argumentos", ["{}", '{"contato_anterior": "talvez"}', '{"contato_anterior": "sim", "motivo": "' + "x" * 121 + '"}'])
+def test_explicar_programa_invalido_volta_erro_para_a_ia(argumentos):
+    from app.ferramentas import pedido_de_explicacao
+
+    resultado = executar("explicar_programa", argumentos)
+    assert "erro" in json.loads(resultado)
+    assert not pedido_de_explicacao("explicar_programa", resultado)

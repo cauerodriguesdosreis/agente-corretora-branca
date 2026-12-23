@@ -20,6 +20,7 @@ from typing import Any
 
 from app.fonte_dados import DIAS_SEMANA, LINHAS_DA_COMPOSICAO, TIPOS_RENDA, Dados, carregar_dados, separar_locais
 from app.guardrails import SAO_PAULO
+from app.privacidade import remover_cpf
 
 COMPOSICOES_RENDA = ("individual", "composta")
 # Como o lead fala o dia; mesma ordem de DIAS_SEMANA e de date.weekday().
@@ -446,6 +447,9 @@ VINCULOS = ("clt", "autonomo", "informal", "aposentado", "servidor_publico")
 # renda mensal de quem procura o Minha Casa Minha Vida.
 MAX_RENDA_BRUTA = 100_000
 MAX_REGIAO = 60
+# Motivo do contato anterior, como o lead contou ("reprovou por renda").
+MAX_MOTIVO_CONTATO = 120
+RESPOSTAS_SIM_NAO = ("sim", "nao")
 # CPF, RG, telefone e CEP têm cinco algarismos seguidos ou mais; bairro não.
 # Barra documento num campo de texto livre.
 _ALGARISMOS_DEMAIS = re.compile(r"\d{5,}")
@@ -458,6 +462,8 @@ def registrar_lead(
     renda_bruta: Any = None,
     regiao_atual: str | None = None,
     regiao_interesse: str | None = None,
+    contato_anterior: str | None = None,
+    motivo_contato_anterior: str | None = None,
 ) -> dict[str, Any]:
     """Confere os dados que o lead contou; quem grava é o atendimento.
 
@@ -488,9 +494,35 @@ def registrar_lead(
         if len(texto) > MAX_REGIAO or _ALGARISMOS_DEMAIS.search(texto) or any(c in texto for c in "{}"):
             raise ValueError(f"{nome} deve ser só o bairro, a região ou a cidade, curto (até {MAX_REGIAO} letras)")
         dados[nome] = texto
+    dados.update(_contato_anterior(contato_anterior, motivo_contato_anterior))
     if not dados:
         raise ValueError("nenhum dado para registrar: mande só os campos que o lead contou")
     return {"registrado": dados}
+
+
+def _contato_anterior(resposta: Any, motivo: Any) -> dict[str, Any]:
+    """contato_anterior (sim/nao vira booleano) e o motivo, curto e sem CPF.
+
+    O motivo vem nas palavras do lead e vai para o alerta da corretora: por
+    isso o remover_cpf, e por isso curto.
+    """
+    dados: dict[str, Any] = {}
+    bruto = _texto_opcional("contato_anterior", resposta)
+    if bruto is not None:
+        if _normalizar(bruto) not in RESPOSTAS_SIM_NAO:
+            raise ValueError("contato_anterior deve ser sim ou nao")
+        dados["contato_anterior"] = _normalizar(bruto) == "sim"
+    texto = remover_cpf(" ".join((_texto_opcional("motivo_contato_anterior", motivo) or "").split()))
+    if texto:
+        if len(texto) > MAX_MOTIVO_CONTATO or any(c in texto for c in "{}"):
+            raise ValueError(
+                f"motivo_contato_anterior deve ser curto (até {MAX_MOTIVO_CONTATO} letras), "
+                "nas palavras do lead, e só se ele contou"
+            )
+        dados["motivo_contato_anterior"] = texto
+        # Quem conta o motivo do contato anterior teve contato anterior.
+        dados.setdefault("contato_anterior", True)
+    return dados
 
 
 def _renda(valor: Any) -> float:
@@ -502,9 +534,37 @@ def _renda(valor: Any) -> float:
     return round(float(valor), 2)
 
 
+# --- explicação do programa ----------------------------------------------------
+
+EXPLICAR_PROGRAMA = "explicar_programa"
+
+
+def explicar_programa(contato_anterior: str, motivo: str | None = None) -> dict[str, Any]:
+    """Confere a resposta à pergunta 1; quem manda a explicação (roteiro.md) é o agente.
+
+    contato_anterior é obrigatório: sim se o lead já visitou, fez análise ou
+    falou com algum corretor. O motivo, só se ele contou; o agente nunca
+    pergunta. Sem contato anterior, é o primeiro contato.
+    """
+    if _texto_opcional("contato_anterior", contato_anterior) is None:
+        raise ValueError("falta contato_anterior: sim ou nao, pela resposta do lead à pergunta 1")
+    dados = _contato_anterior(contato_anterior, None)
+    if dados["contato_anterior"]:
+        dados.update(_contato_anterior(None, motivo))
+        dados["contato_anterior"] = True
+    else:
+        dados["estagio"] = "primeiro_contato"
+    return {"explicacao": "o sistema envia a explicação agora; não escreva nada sobre ela", "registrado": dados}
+
+
+def pedido_de_explicacao(nome: str, resultado_json: str) -> bool:
+    """A chamada foi explicar_programa sem erro: o agente manda a explicação e encerra o turno."""
+    return nome == EXPLICAR_PROGRAMA and "explicacao" in json.loads(resultado_json)
+
+
 def dados_do_lead(nome: str, resultado_json: str) -> dict[str, Any] | None:
-    """Os dados já conferidos, se a chamada foi registrar_lead sem erro."""
-    if nome != REGISTRAR_LEAD:
+    """Os dados já conferidos, se a chamada foi registrar_lead ou explicar_programa sem erro."""
+    if nome not in (REGISTRAR_LEAD, EXPLICAR_PROGRAMA):
         return None
     resultado = json.loads(resultado_json)
     return resultado.get("registrado") if isinstance(resultado, dict) else None
@@ -516,6 +576,7 @@ _FUNCOES = {
     "consultar_horarios_plantao": consultar_horarios_plantao,
     "passar_para_corretora": passar_para_corretora,
     REGISTRAR_LEAD: registrar_lead,
+    EXPLICAR_PROGRAMA: explicar_programa,
 }
 
 NOMES = frozenset(_FUNCOES)
@@ -690,8 +751,50 @@ FERRAMENTAS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Bairro, região ou zona onde ele quer morar. Ex.: Zona Sul.",
                     },
+                    "contato_anterior": {
+                        "type": "string",
+                        "enum": list(RESPOSTAS_SIM_NAO),
+                        "description": "sim se ele já visitou, fez análise ou conversou com algum corretor antes.",
+                    },
+                    "motivo_contato_anterior": {
+                        "type": "string",
+                        "description": (
+                            "Por que não seguiu da outra vez, só se ele contou, curto e nas palavras dele. "
+                            "Ex.: reprovou por renda. Nunca pergunte."
+                        ),
+                    },
                 },
                 "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": EXPLICAR_PROGRAMA,
+            "description": (
+                "Chame logo depois que o lead responder à pergunta 1, seja qual for a resposta. O sistema "
+                "envia a explicação do programa, que já termina com a pergunta 3: não escreva a explicação "
+                "nem a pergunta 3. Se o lead também perguntou algo, responda em uma frase no texto desta "
+                "mesma vez. Uma vez por conversa."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "contato_anterior": {
+                        "type": "string",
+                        "enum": list(RESPOSTAS_SIM_NAO),
+                        "description": "sim se ele já visitou, fez análise ou conversou com algum corretor antes.",
+                    },
+                    "motivo": {
+                        "type": "string",
+                        "description": (
+                            "Por que não seguiu da outra vez, só se ele contou, curto e nas palavras dele. "
+                            "Ex.: reprovou por renda. Nunca pergunte."
+                        ),
+                    },
+                },
+                "required": ["contato_anterior"],
             },
         },
     },

@@ -3,7 +3,7 @@
 import pytest
 
 from app.guardrails import HandoffReason
-from app.prompts import ARQUIVO_PONTES, ler_pontes, ponte, pontes, prompt_do_sistema
+from app.prompts import ARQUIVO_PONTES, ARQUIVO_ROTEIRO, ler_pontes, ler_roteiro, ponte, pontes, prompt_do_sistema, roteiro
 
 
 def test_prompt_do_sistema_carrega_o_arquivo():
@@ -74,3 +74,83 @@ def test_motivo_faltando_ou_desconhecido_derruba_a_subida():
         ler_pontes(_arquivo_com("irritado", "Ok") + "\n\n# bravo\n\nOi")
     with pytest.raises(RuntimeError, match="repetido: irritado"):
         ler_pontes(_arquivo_com("irritado", "Ok") + "\n\n# irritado\n\nOi")
+
+
+# --- roteiro.md ---------------------------------------------------------------
+
+
+def _roteiro_com(nome, texto):
+    """roteiro.md de verdade com um bloco trocado."""
+    blocos = {n: "\n\n".join(b) for n, b in roteiro().items()}
+    blocos[nome] = texto
+    return "Explicação.\n\n" + "\n\n".join(f"# {n}\n\n{t}" for n, t in blocos.items())
+
+
+def test_roteiro_de_verdade_passa_na_validacao():
+    assert ler_roteiro(ARQUIVO_ROTEIRO.read_text(encoding="utf-8")) == roteiro()
+    assert roteiro()["lancamento"] == ["Guido Caloi"]
+    assert len(roteiro()["abertura"]) == 4
+    assert roteiro()["explicacao"].count("{anuncio}") == 1
+
+
+@pytest.mark.parametrize(
+    "nome, texto, erro",
+    [
+        ("abertura", "", "bloco vazio"),
+        ("abertura", "Olá {nome}!", "esperado"),
+        ("abertura", "Olá {nome}, {saudacao}! {lancamento} {dia}", "esperado"),
+        ("abertura", "Olá {nome, {saudacao} {lancamento}", "chave sem par"),
+        ("explicacao", "Só texto", "esperado"),
+        ("explicacao", "Texto com {anuncio} no meio", "sozinho num balão"),
+        ("lancamento", "Guido\nCaloi", "numa linha"),
+        ("lancamento", "Guido Caloi\n\nOutro", "numa linha"),
+        ("anuncio", "Tem 10% de desconto", "discount"),
+        ("abertura", "Olá {nome}, {saudacao}! A parcela fica em 800 por mês no {lancamento}", "installment_amount"),
+        ("anuncio", "Um\n\nDois\n\nTrês\n\nQuatro\n\nCinco\n\nSeis\n\nSete", "mais de 6"),
+    ],
+)
+def test_roteiro_invalido_derruba_a_subida(nome, texto, erro):
+    with pytest.raises(RuntimeError, match=erro):
+        ler_roteiro(_roteiro_com(nome, texto))
+
+
+def test_bloco_do_roteiro_faltando_ou_desconhecido_derruba_a_subida():
+    sem_anuncio = _roteiro_com("anuncio", "x").replace("# anuncio\n\nx", "")
+    with pytest.raises(RuntimeError, match="falta o bloco: anuncio"):
+        ler_roteiro(sem_anuncio)
+    with pytest.raises(RuntimeError, match="desconhecido: fechamento"):
+        ler_roteiro(_roteiro_com("anuncio", "Ok") + "\n\n# fechamento\n\nOi")
+    with pytest.raises(RuntimeError, match="repetido: anuncio"):
+        ler_roteiro(_roteiro_com("anuncio", "Ok") + "\n\n# anuncio\n\nOi")
+
+
+@pytest.mark.parametrize(
+    "regra_antiga",
+    [
+        "pergunte de qual anúncio veio",
+        "substitui a pergunta 5",
+        "no lugar da 5",
+        "no lugar da pergunta 5",
+        "Sua apresentação já é enviada",
+        "o FGTS pode entrar como parte da entrada e a entrada pode ser parcelada",
+    ],
+)
+def test_regra_antiga_nao_volta_ao_prompt(regra_antiga):
+    # Roteiro da corretora (dez/2026): a explicação é fixa e todos passam pela pergunta 5.
+    assert regra_antiga not in prompt_do_sistema()
+
+
+def test_prompt_manda_chamar_explicar_programa_e_nao_perguntar_o_motivo():
+    texto = prompt_do_sistema()
+    assert "explicar_programa" in texto
+    assert "Nunca pergunte o motivo" in texto
+    assert "Todo lead passa pela pergunta 5" in texto
+
+
+
+def test_disponivel_sem_lugar_e_sobre_o_lancamento_do_anuncio():
+    # Antes, "ainda há apartamento disponível?" mandava consultar todas as regiões,
+    # contra a seção O anúncio.
+    texto = prompt_do_sistema()
+    assert "perguntou se ainda há apartamento disponível: consultar_regioes." not in texto
+    assert "sem citar lugar, é sobre esse lançamento" in texto

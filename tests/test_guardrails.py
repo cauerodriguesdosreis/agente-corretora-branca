@@ -122,6 +122,9 @@ def test_allows_normal_replies(reply):
         ("Prefiro conversar com uma pessoa de verdade", HandoffReason.HUMAN_REQUEST),
         ("Segue meus documentos", HandoffReason.DOCUMENTS),
         ("Já mandei o RG e o holerite", HandoffReason.DOCUMENTS),
+        ("mandei meus documentos", HandoffReason.DOCUMENTS),
+        # Para outro corretor e, na mesma mensagem, para nós: passa.
+        ("Já mandei pra outro corretor, mas segue o RG", HandoffReason.DOCUMENTS),
     ],
 )
 def test_hands_off_to_broker(message, reason):
@@ -300,3 +303,48 @@ def test_service_hours_converts_from_utc():
 def test_service_hours_rejects_naive_datetime():
     with pytest.raises(ValueError):
         within_service_hours(datetime(2026, 12, 8, 10, 0))
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "já mandei meus documentos pra outro corretor",
+        "Já enviei os documentos para outra imobiliária e não deu em nada",
+        "mandei o holerite pra uma outra corretora ano passado",
+    ],
+)
+def test_documents_sent_to_someone_else_stay_with_the_agent(message):
+    # A previous contact, not documents sent to us.
+    assert check_inbound(message) is None
+
+
+
+# Answering question 1, documents told in the past tense are a previous contact.
+@pytest.mark.parametrize(
+    "message",
+    [
+        "já enviei meus documentos em outra imobiliária",
+        "ja mandei os documentos pro corretor antigo",
+        "enviei os documentos na outra vez e reprovou",
+        "entreguei meu rg e holerite lá ano passado",
+    ],
+)
+def test_documents_in_the_past_answering_question_1_stay_with_the_agent(message):
+    assert check_inbound(message, answering_question_1=True) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["segue meus documentos", "seguem o rg e o holerite", "estou mandando meus documentos agora"],
+)
+def test_documents_sent_now_answering_question_1_still_hand_off(message):
+    assert check_inbound(message, answering_question_1=True) is HandoffReason.DOCUMENTS
+
+
+def test_attachment_answering_question_1_still_hands_off():
+    assert check_inbound("", has_attachment=True, answering_question_1=True) is HandoffReason.DOCUMENTS
+
+
+@pytest.mark.parametrize("message", ["mandei meus documentos", "enviei os documentos na outra vez e reprovou"])
+def test_documents_in_the_past_outside_question_1_still_hand_off(message):
+    assert check_inbound(message) is HandoffReason.DOCUMENTS

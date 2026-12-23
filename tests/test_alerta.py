@@ -2,7 +2,10 @@
 
 import pytest
 
-from app.alerta import alertar_corretora, ler_configuracao, motivo_do_alerta, texto_do_alerta
+from app import alerta
+from app.alerta import MAX_VARIAVEL, alertar_corretora, ler_configuracao, motivo_do_alerta, texto_do_alerta
+
+_CONTATO_NO_BANCO = alerta._contato_no_banco
 
 LEAD = "+5511999998888"
 EMPRESA = "+5511900001111"
@@ -15,6 +18,15 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def sem_contato_anterior(monkeypatch):
+    # Nenhum teste daqui lê o banco de verdade; quem precisa troca de novo.
+    async def nenhum(telefone):
+        return (None, None)
+
+    monkeypatch.setattr(alerta, "_contato_no_banco", nenhum)
 
 
 class EnvioFalso:
@@ -138,12 +150,16 @@ async def test_nome_que_nao_le_do_banco_nao_impede_o_alerta(monkeypatch, capsys)
         raise RuntimeError("sem banco")
 
     monkeypatch.setattr(repositorio, "executar", banco_fora)
+    monkeypatch.setattr(alerta, "_contato_no_banco", _CONTATO_NO_BANCO)
     modelo = ModeloFalso()
 
     await alertar_corretora(LEAD, "irritado", enviar=EnvioFalso(), enviar_modelo=modelo, ambiente=AMBIENTE)
 
     assert modelo.enviados[0][2][0] == "(sem nome)"
-    assert "nome do lead não lido" in capsys.readouterr().out
+    assert modelo.enviados[0][2][2] == "ficou irritado com o atendimento"
+    log = capsys.readouterr().out
+    assert "nome do lead não lido" in log
+    assert "contato anterior não lido (RuntimeError)" in log
 
 
 async def test_sem_alerta_numero_nao_envia(capsys):
@@ -170,3 +186,86 @@ async def test_remetente_igual_ao_destinatario_nao_envia(capsys):
 
 def test_alerta_de_mei_diz_mei():
     assert motivo_do_alerta("mei") == "MEI"
+
+
+async def test_contato_anterior_vai_em_toda_passagem_no_modelo_e_no_texto():
+    modelo, envio = ModeloFalso(), EnvioFalso()
+
+    async def ja_teve(telefone):
+        return (True, "reprovou por renda com outro corretor")
+
+    await alertar_corretora(
+        LEAD, "insistiu_em_valor", enviar=envio, enviar_modelo=modelo, buscar_nome=nome_maria,
+        buscar_contato=ja_teve, ambiente=AMBIENTE,
+    )
+    await alertar_corretora(
+        LEAD, "irritado", enviar=envio, enviar_modelo=ModeloFalso(falhar=True), buscar_nome=nome_maria,
+        buscar_contato=ja_teve, ambiente=AMBIENTE,
+    )
+
+    assert modelo.enviados[0][2][2] == (
+        "insistiu em saber valores. Já teve contato antes: reprovou por renda com outro corretor"
+    )
+    ((_, texto, _),) = envio.enviados
+    assert texto.splitlines()[-1] == "Já teve contato antes: reprovou por renda com outro corretor"
+
+
+def test_contato_anterior_sem_motivo_e_sem_contato():
+    assert motivo_do_alerta("irritado", contato=(True, None)) == "ficou irritado com o atendimento. Já teve contato antes"
+    assert motivo_do_alerta("irritado", contato=(False, None)) == "ficou irritado com o atendimento"
+    assert "contato" not in texto_do_alerta(LEAD, "irritado", contato=(None, "x"))
+
+
+async def test_visita_e_contato_anterior_cabem_na_variavel():
+    modelo = ModeloFalso()
+    motivo = "não consegui juntar a renda com a minha irmã na época e o corretor sumiu"
+
+    async def ja_teve(telefone):
+        return (True, motivo)
+
+    await alertar_corretora(
+        LEAD, "visita_escolhida", {"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Campo Limpo"},
+        enviar=EnvioFalso(), enviar_modelo=modelo, buscar_nome=nome_maria, buscar_contato=ja_teve, ambiente=AMBIENTE,
+    )
+
+    variavel = modelo.enviados[0][2][2]
+    assert variavel.endswith(f"Já teve contato antes: {motivo}")
+    assert len(variavel) <= MAX_VARIAVEL
+
+
+
+def test_contato_anterior_sem_motivo_repetido_nem_ponto_final():
+    # O modelo já começa com "Motivo:" e termina com ponto.
+    variavel = motivo_do_alerta("irritado", contato=(True, "reprovou por renda."))
+    assert variavel == "ficou irritado com o atendimento. Já teve contato antes: reprovou por renda"
+    assert variavel.count("Motivo") == 0 and not variavel.endswith(".")
+    assert motivo_do_alerta("irritado", contato=(True, "  ")).endswith("Já teve contato antes")
+
+
+# --- ALERTA_NUMERO na subida ------------------------------------------------------
+
+
+@pytest.mark.parametrize("ambiente", [{}, {"ALERTA_NUMERO": ""}, {"ALERTA_NUMERO": "   "}])
+def test_producao_sem_alerta_numero_derruba_a_subida(ambiente):
+    with pytest.raises(RuntimeError, match="ALERTA_NUMERO é obrigatório com AGENTE_MODO=producao"):
+        alerta.conferir_na_subida({"AGENTE_MODO": "producao", **ambiente})
+
+
+def test_producao_com_alerta_numero_sobe_sem_aviso(capsys):
+    config = alerta.conferir_na_subida({"AGENTE_MODO": "producao", "ALERTA_NUMERO": "+5511900000001"})
+
+    assert config.numero == "+5511900000001"
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("modo", ["teste", "observacao", ""])
+def test_teste_e_observacao_sem_alerta_numero_sobem_com_aviso(modo, capsys):
+    config = alerta.conferir_na_subida({"AGENTE_MODO": modo})
+
+    assert config.numero is None
+    assert "Aviso: ALERTA_NUMERO vazio, nenhum alerta de passagem vai sair" in capsys.readouterr().out
+
+
+def test_alerta_numero_fora_do_e164_derruba_tambem_em_producao():
+    with pytest.raises(RuntimeError, match="E.164"):
+        alerta.conferir_na_subida({"AGENTE_MODO": "producao", "ALERTA_NUMERO": "11900000001"})

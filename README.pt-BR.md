@@ -8,7 +8,7 @@ Um agente de WhatsApp que atende e qualifica leads da **Branca Imóveis**, corre
 
 ## Destaques
 
-- **Avaliação do agente (evals):** 44 conversas sintéticas em [`evals/scenarios.yaml`](evals/scenarios.yaml). O CI confere todas contra os guardrails e roda as 10 que não precisam do modelo; as outras 34 rodam contra o modelo real quando há uma chave de API configurada.
+- **Avaliação do agente (evals):** 48 conversas sintéticas em [`evals/scenarios.yaml`](evals/scenarios.yaml). O CI confere todas contra os guardrails e roda as 10 que não precisam do modelo; as outras 38 rodam contra o modelo real quando há uma chave de API configurada.
 - **Guardrails fora do LLM:** regras em Python puro, em [`app/guardrails.py`](app/guardrails.py), conferem a mensagem do lead antes de o modelo ser chamado e o rascunho do modelo antes do envio.
 - **Métricas por turno e por conversa:** tokens, latência do modelo, ferramentas, resultado e custo estimado de cada turno, somados por conversa em uma view SQL ([`app/metricas.py`](app/metricas.py), [`db/schema.sql`](db/schema.sql)).
 - **Uso de ferramentas (tool calling):** seis ferramentas em [`app/ferramentas.py`](app/ferramentas.py) para consultar regiões, documentos e horários de visita, enviar a explicação do programa, registrar os dados do lead e passar a conversa para a corretora. O código valida os argumentos de cada chamada.
@@ -65,7 +65,7 @@ Horário de atendimento: das 6h às 21h (São Paulo). Fora dele, o agente só en
 | O cliente pede para falar com a corretora ou com uma pessoa | Uma mensagem-ponte: a corretora continua a conversa | Um alerta, na hora |
 | O cliente envia documentos | Uma mensagem-ponte: recebidos e repassados à corretora | Um alerta, na hora |
 | O cliente escolhe um horário e um plantão para a visita (o LLM chama `passar_para_corretora`) | Uma mensagem-ponte com o dia, o horário e o plantão, avisando que a corretora confirma | Um alerta com o dia, o horário e o plantão |
-| O cliente pergunta o preço pela terceira vez (ou pela segunda, recusando tanto a análise quanto a visita), se irrita, ou nenhum horário de visita serve (o LLM chama `passar_para_corretora`) | Uma mensagem-ponte para aquele motivo | Um alerta, na hora, com o horário de preferência se nenhum servir |
+| O cliente pergunta o preço pela terceira vez (ou pela segunda, recusando tanto a análise quanto a visita), se irrita, ou nenhum horário ou plantão serve (o LLM chama `passar_para_corretora`) | Uma mensagem-ponte para aquele motivo | Um alerta, na hora, com o horário ou a região de preferência se nenhum servir |
 | O cliente pergunta sobre preço, entrada ou parcelas (passo 1) | O agente responde: o valor depende do que a Caixa aprovar para o perfil dele, então o primeiro passo é uma análise de crédito ou uma visita | Nada: o passo 1 é trabalho do agente, não uma passagem |
 | O LLM escreve um rascunho que quebra uma trava: preço final, desconto ou condição de pagamento com número; promessa de aprovação de crédito ou do que a Caixa libera; prazo de entrega da obra; qualquer coisa que crie expectativa contratual, como oferecer a tabela de preços | O rascunho nunca é enviado; vai a mensagem-ponte no lugar | Um alerta, na hora |
 

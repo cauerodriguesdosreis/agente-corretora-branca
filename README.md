@@ -8,7 +8,7 @@ A WhatsApp agent that answers and qualifies leads for **Branca Imóveis**, a rea
 
 ## Highlights
 
-- **Agent evals:** 44 synthetic conversations in [`evals/scenarios.yaml`](evals/scenarios.yaml). CI checks them all against the guardrails and runs the 10 that need no model; the other 34 run against the real model when an API key is set.
+- **Agent evals:** 48 synthetic conversations in [`evals/scenarios.yaml`](evals/scenarios.yaml). CI checks them all against the guardrails and runs the 10 that need no model; the other 38 run against the real model when an API key is set.
 - **Guardrails outside the LLM:** plain Python rules in [`app/guardrails.py`](app/guardrails.py) check the lead's message before the model is called and the model's draft before it is sent.
 - **Metrics per turn and per conversation:** tokens, model latency, tools, outcome and estimated cost for each turn, added up per conversation in a SQL view ([`app/metricas.py`](app/metricas.py), [`db/schema.sql`](db/schema.sql)).
 - **Tool calling:** six tools in [`app/ferramentas.py`](app/ferramentas.py) to look up regions, documents and visit times, send the program explanation, record lead data and hand off to the broker. The code validates the arguments of every call.
@@ -65,7 +65,7 @@ Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only s
 | Client asks to talk to the broker or a person | A bridge message: the broker continues the conversation | An alert, right away |
 | Client sends documents | A bridge message: received, passed to the broker | An alert, right away |
 | Client picks a time and a sales stand for the visit (the LLM calls `passar_para_corretora`) | A bridge message with the day, time and stand, and that the broker confirms | An alert with the day, time and stand |
-| Client asks about price a third time (or a second time while refusing both the analysis and the visit), gets irritated, or no visit time fits (the LLM calls `passar_para_corretora`) | A bridge message for that reason | An alert, right away, with the preferred time if none fit |
+| Client asks about price a third time (or a second time while refusing both the analysis and the visit), gets irritated, or no visit time or place fits (the LLM calls `passar_para_corretora`) | A bridge message for that reason | An alert, right away, with the preferred time or region if none fit |
 | Client asks about price, down payment or installments (step 1) | The agent answers: the amount depends on what Caixa approves for their profile, so the first step is a credit analysis or a visit | Nothing: step 1 is the agent's job, not a hand-off |
 | The LLM drafts a reply that breaks a hard lock: a final price, discount or payment term with a number; a promise of credit approval or of what Caixa releases; a construction delivery date; anything that sets a contractual expectation, such as offering the price table | The draft is never sent; the bridge message goes instead | An alert, right away |
 

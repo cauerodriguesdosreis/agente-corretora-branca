@@ -695,3 +695,84 @@ def test_explicar_programa_invalido_volta_erro_para_a_ia(argumentos):
     resultado = executar("explicar_programa", argumentos)
     assert "erro" in json.loads(resultado)
     assert not pedido_de_explicacao("explicar_programa", resultado)
+
+
+# --- trava do período -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        ("de manhã", True),
+        ("Manhã", True),
+        ("à tarde", True),
+        ("de noite", True),
+        ("19h", True),
+        ("às 19h30", True),
+        ("pode ser 10:30", True),
+        ("19 horas", True),
+        ("8 horas da manhã", True),
+        ("consigo às 10", True),
+        ("depois das 18", True),
+        ("depois do trabalho", True),
+        ("quando eu sair do serviço", True),
+        ("na hora do almoço", True),
+        ("qualquer horário", True),
+        ("Boa tarde, pode ser de manhã?", True),
+        ("Bom dia", False),
+        ("boa tarde!", False),
+        ("Boa noite, tudo bem?", False),
+        ("amanhã", False),
+        ("mando mais tarde", False),
+        ("vi o anúncio ontem à noite", False),
+        ("o retorno é em 24h?", False),
+        ("trabalho 8 horas por dia", False),
+        ("moro há 2 horas daí", False),
+        ("tem horário no sábado?", False),
+        ("prefiro visitar primeiro", False),
+        ("tanto faz", False),
+        (None, False),
+    ],
+)
+def test_fala_de_periodo(texto, esperado):
+    assert ferramentas.fala_de_periodo(texto) is esperado
+
+
+@pytest.mark.parametrize(
+    "texto, esperado",
+    [
+        ("onde fica o plantão?", True),
+        ("Onde fica?", True),
+        ("onde é", True),
+        ("o plantão fica onde?", True),
+        ("me passa o endereço", True),
+        ("qual o endereço?", True),
+        ("me manda a localização", True),
+        ("como eu chego aí?", True),
+        ("precisa de comprovante de endereço?", False),
+        ("meu endereço é rua tal", False),
+        ("onde fica o apartamento?", False),
+        ("gostei da localização do apartamento", False),
+        ("prefiro visitar primeiro", False),
+    ],
+)
+def test_pergunta_onde_fica(texto, esperado):
+    assert ferramentas.pergunta_onde_fica(texto) is esperado
+
+
+@pytest.mark.parametrize(
+    "balao, esperado",
+    [
+        ("Fica melhor pra você de manhã, à tarde ou à noite?", True),
+        ("Prefere manhã ou tarde?", True),
+        ("Qual período fica melhor pra você?", True),
+        ("Temos de manhã, à tarde e à noite. Qual você prefere?", True),
+        ("Boa tarde! Você trabalha registrado ou é autônomo?", False),
+        ("Temos plantão de manhã e à tarde. Você trabalha registrado?", False),
+        ("Tem de manhã, à tarde e à noite.", False),
+        ("O que fica melhor pra você?", False),
+        (None, False),
+    ],
+)
+def test_pergunta_o_periodo(balao, esperado):
+    assert ferramentas.pergunta_o_periodo(balao) is esperado

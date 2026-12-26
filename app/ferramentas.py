@@ -406,6 +406,99 @@ def erro_de_insistencia(do_lead: Sequence[str | None], novas: Sequence[str | Non
     )
 
 
+# --- trava do período -----------------------------------------------------------
+
+CONSULTAR_HORARIOS = "consultar_horarios_plantao"
+ERRO_SEM_PERIODO = "o lead ainda não disse o período: pergunte se prefere manhã, tarde ou noite"
+
+# Sai do texto antes da busca: cumprimento, "ontem à noite", "mais tarde" e
+# duração ("retorno em 2 horas", "8 horas por dia") não dizem quando ele pode ir.
+_NAO_E_PERIODO = re.compile(
+    r"\b(bo[am]|otim[ao]) (dia|tarde|noite)\b"
+    r"|\b(ante)?ontem (a|de|pela) (manha|tarde|noite)\b"
+    r"|\bmais tarde\b|\btarde demais\b"
+    r"|\b(ha|faz|em|daqui( a)?|dura|demora|leva) (ate |umas |uns )?\d{1,3} ?(h|hs|hrs|horas?)\b"
+    r"|\b\d{1,3} ?(h|hs|hrs|horas?) (por|ao|de|atras)\b(?! (manha|tarde|noite))"
+)
+_HORA = r"([01]?\d|2[0-3])"
+_PERIODO_DO_LEAD = re.compile(
+    r"\b(manha|manhazinha|tarde|tardinha|noite|noitinha)\b"
+    rf"|\b{_HORA} ?(h|hs|hrs|horas?)( ?[0-5]\d)?\b|\b{_HORA}:[0-5]\d\b"
+    rf"|\b(depois|antes|a partir|por volta) das {_HORA}\b|\bas {_HORA}(?= ?([.,!?]|$))"
+    r"|\bmeio[- ]dia\b|\b(no|do) almoco\b|\b(fim|final) d[eo] (dia|expediente)\b"
+    r"|\b(depois|antes|saio|sair|saindo) d[oe] (meu )?(trabalho|servico|expediente)\b"
+    r"|\bapos o (trabalho|servico|expediente)\b"
+    r"|\b(logo|bem) cedo\b|\bcedinho\b|\bqualquer (horario|hora|periodo)\b"
+)
+# "Comprovante de endereço" é documento, e "meu endereço" é o do lead.
+_OUTRO_ENDERECO = re.compile(r"\bcomprovante (de|do) enderecos?\b|\bmeu endereco\b")
+# "Onde fica?" sozinho ou do plantão; "onde fica o apartamento?" é outra pergunta.
+_ONDE_FICA_O_PLANTAO = re.compile(
+    r"\benderecos?\b"
+    r"|\b(onde|aonde) (que )?(fica|ficam|e|sao|seria)( (isso|ai|mesmo))?( ?[?.!,]| (e|pra|para)\b|$)"
+    r"|\b(onde|aonde) (que )?(fica|ficam|e|sao|seria) (o |os |esse |esses |essa |a )?(plantao|plantoes|stand|visita)\b"
+    r"|\b(plantao|plantoes|stand) (fica|ficam|e) (onde|aonde)\b|\bonde (voces|vcs) ficam\b"
+    r"|\b(onde|aonde) (que )?(eu )?(posso|devo|tenho que|preciso) (ir|visitar)\b"
+    r"|\bcomo (que )?(eu )?(chego|faco p(a)?ra chegar)\b"
+    r"|\b(me|qual|manda|mandar|passa|passar|envia|enviar)( \w+){0,2} localizacao\b"
+)
+_PERIODO = re.compile(r"\b(manha|tarde|noite)\b")
+_PEDE_ESCOLHA = re.compile(r"\b(qual|prefere|melhor)\b")
+_PERGUNTA = re.compile(r"[^.!?]+\?")
+
+
+def fala_de_periodo(texto: str | None) -> bool:
+    """O lead disse um período ou horário ("de manhã", "19h", "depois do trabalho")."""
+    return bool(texto) and _PERIODO_DO_LEAD.search(_NAO_E_PERIODO.sub(" ", _texto_de_busca(texto))) is not None
+
+
+def pergunta_onde_fica(texto: str | None) -> bool:
+    """O lead perguntou onde fica o plantão ou pediu o endereço."""
+    return bool(texto) and _ONDE_FICA_O_PLANTAO.search(_OUTRO_ENDERECO.sub(" ", _texto_de_busca(texto))) is not None
+
+
+def pergunta_o_periodo(balao: str | None) -> bool:
+    """O balão do agente pergunta manhã, tarde ou noite, com essas palavras ou com "período"."""
+    texto = _NAO_E_PERIODO.sub(" ", _texto_de_busca(balao or ""))
+    perguntas = " ".join(_PERGUNTA.findall(texto))
+    if not perguntas:
+        return False
+    if re.search(r"\bperiodo\b", perguntas):
+        return True
+    # "Temos de manhã, à tarde e à noite. Qual prefere?" também pergunta.
+    return len(set(_PERIODO.findall(texto))) >= 2 and bool(
+        _PERIODO.search(perguntas) or _PEDE_ESCOLHA.search(perguntas)
+    )
+
+
+def ofereceu_horarios(texto: str | None) -> bool:
+    """O agente já ofereceu os dois horários de um período ("às 9h ou às 11h")."""
+    busca = _texto_de_busca(texto or "")
+    return any(all(re.search(rf"\b{h}\b", busca) for h in horarios) for horarios in HORARIOS_POR_PERIODO.values())
+
+
+def erro_de_periodo(
+    do_lead: Sequence[str | None],
+    novas: Sequence[str | None],
+    do_agente: Sequence[str | None],
+    ultima_fala: Sequence[str | None],
+) -> str | None:
+    """Por que consultar_horarios_plantao ainda não vale; None se vale.
+
+    A IA inventava o período e oferecia horário e local a quem só disse
+    "prefiro visitar primeiro". do_lead e do_agente são a conversa inteira;
+    ultima_fala, os balões do agente logo antes das novas. Depois da pergunta
+    do período vale qualquer resposta, para "tanto faz" não virar laço; e
+    depois dos horários oferecidos também, para "o primeiro" poder consultar
+    os locais de novo.
+    """
+    if any(fala_de_periodo(t) for t in do_lead) or any(pergunta_onde_fica(t) for t in novas):
+        return None
+    if any(pergunta_o_periodo(t) for t in ultima_fala) or any(ofereceu_horarios(t) for t in do_agente):
+        return None
+    return ERRO_SEM_PERIODO
+
+
 def _preferencia(valor: Any) -> str:
     texto = " ".join((_texto_opcional("preferencia", valor) or "").split())
     if not texto:

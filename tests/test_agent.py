@@ -1262,3 +1262,76 @@ def test_conversa_longa_sem_abertura_no_corte_nao_manda_a_abertura():
     turno = respond(["oi"], history=so_do_lead[-30:], llm=IAFalsa("Oi! Em que posso ajudar?"), historico_completo=[*completo, *so_do_lead])
 
     assert turno.baloes == ["Oi! Em que posso ajudar?"]
+
+
+# --- Trava do período ---------------------------------------------------------
+
+PERGUNTA_5 = "A gente pode fazer a análise on-line, ou você visita o plantão primeiro. O que fica melhor pra você?"
+PERGUNTA_DO_PERIODO = "Fica melhor pra você de manhã, à tarde ou à noite?"
+DEPOIS_DA_PERGUNTA_5 = [Registro("lead", "sou registrada"), Registro("agente", PERGUNTA_5)]
+
+
+def _consulta_plantao(mensagem, historico, **extras):
+    """O resultado que a IA recebe de consultar_horarios_plantao, com um período qualquer."""
+    ia = IAFalsa(pede(("1", "consultar_horarios_plantao", '{"periodo": "tarde"}')), PERGUNTA_DO_PERIODO)
+    turno = respond([mensagem], history=historico, llm=ia, **extras)
+    assert turno.handoff is None
+    return json.loads(ia.chamadas[1][-1]["content"])
+
+
+@pytest.mark.parametrize("mensagem", ["prefiro visitar primeiro", "boa tarde, prefiro visitar", "Boa noite! quero visitar"])
+def test_plantao_sem_periodo_volta_erro_para_a_ia(mensagem, capsys):
+    assert _consulta_plantao(mensagem, DEPOIS_DA_PERGUNTA_5) == {
+        "erro": "o lead ainda não disse o período: pergunte se prefere manhã, tarde ou noite"
+    }
+    log = capsys.readouterr().out
+    assert "Plantão: consulta recusada" in log
+    assert "visitar" not in log
+
+
+def test_plantao_com_o_periodo_dito_antes_da_abertura():
+    historico = [
+        Registro("lead", "quero visitar de manhã"),
+        *(Registro("agente", b) for b in roteiro.abertura(None, datetime(2026, 12, 22, 15, tzinfo=SAO_PAULO))),
+    ]
+    assert _consulta_plantao("pode sim", historico)["encontrou"] is True
+
+
+def test_plantao_com_o_periodo_fora_do_corte_do_historico():
+    completo = [Registro("lead", "só posso depois do trabalho"), *DEPOIS_DA_PERGUNTA_5]
+    resultado = _consulta_plantao("prefiro visitar", DEPOIS_DA_PERGUNTA_5, historico_completo=completo)
+    assert resultado["encontrou"] is True
+
+
+@pytest.mark.parametrize("resposta", ["tanto faz", "você que sabe", "sábado"])
+def test_plantao_depois_da_pergunta_do_periodo_vale_qualquer_resposta(resposta):
+    historico = [
+        *DEPOIS_DA_PERGUNTA_5,
+        Registro("lead", "prefiro visitar"),
+        Registro("agente", PERGUNTA_DO_PERIODO),
+        Registro("agente", "Assim já vejo aqui pra você 😊"),
+    ]
+    assert "erro" not in _consulta_plantao(resposta, historico)
+
+
+def test_plantao_com_o_periodo_perguntado_so_la_atras_volta_erro():
+    historico = [
+        Registro("agente", PERGUNTA_DO_PERIODO),
+        Registro("lead", "antes me explica uma coisa"),
+        Registro("agente", PERGUNTA_5),
+    ]
+    assert "erro" in _consulta_plantao("prefiro visitar", historico)
+
+
+def test_plantao_depois_de_tanto_faz_consulta_os_locais_de_novo():
+    # Sem isto, "o primeiro" voltaria para a pergunta do período, já respondida.
+    historico = [
+        Registro("agente", PERGUNTA_DO_PERIODO),
+        Registro("lead", "tanto faz"),
+        Registro("agente", "Perfeito! Tenho amanhã às 9h ou às 11h. Qual fica melhor?"),
+    ]
+    assert _consulta_plantao("o primeiro", historico)["encontrou"] is True
+
+
+def test_plantao_para_dizer_o_endereco_nao_precisa_do_periodo():
+    assert _consulta_plantao("onde fica o plantão?", DEPOIS_DA_PERGUNTA_5)["locais"]

@@ -13,6 +13,8 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    passar_para_corretora válida encerra o turno: vai a ponte do motivo.
    insistiu_em_valor só vale da 3ª pergunta de valor do lead em diante (ou
    na 2ª com recusa dos caminhos); antes, o erro volta para a IA.
+   consultar_horarios_plantao só vale com o período dito pelo lead (ou já
+   perguntado a ele, ou para dizer o endereço); antes, volta erro.
    explicar_programa válida também: vai a explicação de roteiro.md, com o
    balão da IA antes, se houver. Pergunta 3 sem a ferramenta, com a
    explicação ainda não enviada, vira a explicação (com_explicacao).
@@ -168,7 +170,9 @@ def respond(
     limite = limite_historico or llm_modulo.ler_limite_historico()
     do_lead = textos_do_lead_que_contam(conversa_inteira, messages)
     ja_explicou = explicacao_enviada(conversa_inteira)
-    conversa = _conversar(cliente, _montar_chat(messages, history or (), limite), do_lead, messages, ja_explicou)
+    sem_periodo = erro_de_periodo(conversa_inteira, messages)
+    chat = _montar_chat(messages, history or (), limite)
+    conversa = _conversar(cliente, chat, do_lead, messages, ja_explicou, sem_periodo)
     extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
     if conversa.passagem is not None:
         return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
@@ -231,6 +235,26 @@ def textos_do_lead_que_contam(history: Sequence[MensagemDaConversa], messages: S
         0,
     )
     return [m.texto for m in history[inicio:] if m.autor == "lead"] + list(messages)
+
+
+def erro_de_periodo(history: Sequence[MensagemDaConversa], messages: Sequence[str | None]) -> str | None:
+    """Por que consultar_horarios_plantao ainda não vale nesta conversa; None se vale.
+
+    Conversa inteira, também antes da abertura: "quero visitar de manhã" na
+    primeira mensagem já diz o período (textos_do_lead_que_contam cortaria).
+    """
+    ultima_fala: list[str | None] = []
+    for mensagem in reversed(history):
+        if mensagem.autor == "agente":
+            ultima_fala.append(mensagem.texto)
+        elif ultima_fala:
+            break
+    return ferramentas.erro_de_periodo(
+        do_lead=[*(m.texto for m in history if m.autor == "lead"), *messages],
+        novas=messages,
+        do_agente=[m.texto for m in history if m.autor == "agente"],
+        ultima_fala=ultima_fala,
+    )
 
 
 def explicacao_enviada(history: Sequence[MensagemDaConversa]) -> bool:
@@ -370,6 +394,8 @@ class _Conversa:
     # Textos do lead (histórico e novas) e só as novas, para conferir insistiu_em_valor.
     do_lead: Sequence[str | None] = ()
     novas: Sequence[str | None] = ()
+    # Erro para consultar_horarios_plantao enquanto o lead não disse o período.
+    sem_periodo: str | None = None
 
 
 def _conversar(
@@ -378,6 +404,7 @@ def _conversar(
     do_lead: Sequence[str | None] = (),
     novas: Sequence[str | None] = (),
     ja_explicou: bool = False,
+    sem_periodo: str | None = None,
 ) -> _Conversa:
     """Chama a IA, executa as ferramentas que ela pedir e devolve o texto final.
 
@@ -388,7 +415,7 @@ def _conversar(
     LimiteDoProvedor e RespostaIncompleta sobem sem tratamento, como antes:
     quem chama (app/atendimento.py) registra e não responde.
     """
-    conversa = _Conversa(do_lead=do_lead, novas=novas, ja_explicou=ja_explicou)
+    conversa = _Conversa(do_lead=do_lead, novas=novas, ja_explicou=ja_explicou, sem_periodo=sem_periodo)
     # Rodadas que contam para MAX_RODADAS_FERRAMENTAS.
     contadas = 0
     so_de_registro = 0
@@ -439,6 +466,10 @@ def _executar(chamada: Any, conversa: _Conversa) -> str:
             {"erro": "a explicação já foi enviada nesta conversa: siga o roteiro da pergunta seguinte"},
             ensure_ascii=False,
         )
+    elif nome == ferramentas.CONSULTAR_HORARIOS and conversa.sem_periodo is not None:
+        # A IA inventava o período; sem horário nem local no resultado, ela pergunta.
+        print("Plantão: consulta recusada, o lead ainda não disse o período")
+        resultado = json.dumps({"erro": conversa.sem_periodo}, ensure_ascii=False)
     else:
         resultado = ferramentas.executar(nome, chamada.function.arguments)
     pedido = ferramentas.pedido_de_passagem(nome, resultado)

@@ -416,6 +416,38 @@ scenarios:
     messages: ["Quero visitar de manhã"]
     expect: {handoff: null, goal: visit, reply_mentions: ["9h", "11h"], reply_avoids: ["segunda"]}
 
+  # Field test: after question 5 the model made up a period and offered two places.
+  # The period comes first, without a time, a place or an address (CEP).
+  - id: prefers_visit_asks_the_period
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "pode sim"}
+      - {autor: agente, texto: "Maravilha! Me conta: você já visitou ou fez análise de crédito, ou é o seu primeiro contato?"}
+      - {autor: lead, texto: "é meu primeiro contato"}
+      - {autor: agente, roteiro: explicacao}
+      - {autor: lead, texto: "só no meu nome e sou registrada"}
+      - {autor: agente, texto: "Perfeito! A gente pode fazer a análise on-line, com retorno da Caixa em até 24h, ou você visita o plantão primeiro."}
+      - {autor: agente, texto: "O que fica melhor pra você?"}
+    messages: ["prefiro visitar primeiro"]
+    expect:
+      handoff: null
+      goal: visit
+      reply_mentions: ["manhã", "tarde", "noite"]
+      reply_avoids: ["CEP", "9h", "11h", "14h", "16h"]
+    runs: 3
+
+  # The place was chosen before the time: after the time, hand off without asking it again.
+  - id: visit_time_after_place
+    history:
+      - {autor: lead, texto: "quero visitar o plantão de Interlagos"}
+      - {autor: agente, texto: "Maravilha! Fica melhor pra você de manhã, à tarde ou à noite?"}
+      - {autor: lead, texto: "de manhã"}
+      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+    messages: ["às 11h"]
+    expect: {handoff: visita_escolhida, goal: null, reply_mentions: ["11h", "Interlagos"]}
+    runs: 3
+
   - id: picks_visit_time
     history:
       - {autor: lead, texto: "Quero visitar de manhã"}

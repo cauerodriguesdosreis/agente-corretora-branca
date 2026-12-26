@@ -58,6 +58,7 @@ Variáveis validadas na subida (`app/main.py`, `lifespan`): valor ausente ou inv
 
 - Código, comentários, logs e mensagens de commit em português (o `guardrails.py` e o `test_evals.py` são em inglês por histórico; siga a língua do arquivo). Comentários explicam o porquê, não o quê.
 - Um commit por etapa, com prefixo `feat:`, `fix:`, `test:`, `docs:` ou `ci:` (escopo opcional, ex.: `fix(guardrails):`).
+- Commits direto na main, sem branch nem pull request. Antes de todo push, pytest completo com o banco de teste, porque o push na main publica no Render.
 - Toda mudança em um README (`README.md`, em inglês, ou `README.pt-BR.md`, em português) vai também para o outro, no mesmo commit.
 - Nenhum segredo no código: tudo por variável de ambiente (`.env` local, ignorado pelo git).
 - Logs sem texto de mensagem e sem número completo: use `mascarar()` de `app/elegibilidade.py`. Os testes conferem isso com `capsys`.

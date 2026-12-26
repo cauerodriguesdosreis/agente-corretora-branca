@@ -1335,3 +1335,31 @@ def test_plantao_depois_de_tanto_faz_consulta_os_locais_de_novo():
 
 def test_plantao_para_dizer_o_endereco_nao_precisa_do_periodo():
     assert _consulta_plantao("onde fica o plantão?", DEPOIS_DA_PERGUNTA_5)["locais"]
+
+
+# --- Ficha completada pelo código ---------------------------------------------
+
+
+def test_ficha_completada_quando_a_ia_nao_registra():
+    turno = respond(["só no meu nome e sou registrada"], history=JA_CONVERSANDO, llm=IAFalsa(PERGUNTA_5))
+
+    assert turno.lead == {"composicao_renda": "individual", "vinculo": "clt"}
+    assert turno.text == PERGUNTA_5
+
+
+def test_ficha_o_que_a_ia_registra_vence():
+    ia = IAFalsa(pede(("1", "registrar_lead", '{"vinculo": "servidor_publico", "renda_bruta": 3000}'), conteudo="Tá joia!"))
+
+    turno = respond(["só no meu nome e sou registrada"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.lead == {"composicao_renda": "individual", "vinculo": "servidor_publico", "renda_bruta": 3000}
+
+
+def test_ficha_completada_tambem_na_abertura_e_na_passagem():
+    # Esses turnos não chamam a IA, e a mensagem não volta como nova depois.
+    assert respond(["Oi, sou autônoma"], llm=IAFalsa()).lead == {"vinculo": "autonomo"}
+    assert respond(["sou CLT, segue meu RG"], history=JA_CONVERSANDO, llm=IAFalsa()).lead == {"vinculo": "clt"}
+
+
+def test_ficha_sem_nada_inequivoco_fica_sem_dados():
+    assert respond(["meu marido é registrado"], history=JA_CONVERSANDO, llm=IAFalsa()).lead is None

@@ -21,6 +21,8 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    registrar_lead só confere os dados do lead; quem grava é o atendimento,
    com o Turno.lead. Uma rodada só dela não gasta as MAX_RODADAS_FERRAMENTAS
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
+   O que ela não registrar e o lead disse com todas as letras ("só no meu
+   nome", "sou registrada") o código completa (app/ficha.py).
    Se a IA consultou os documentos e mandou a lista pela metade, o código
    troca a lista pela da ferramenta (completar_lista), sem nova chamada.
    Lista sem frase de abertura ganha ABERTURA_DA_LISTA (abrir_lista), e o
@@ -35,12 +37,13 @@ import json
 import re
 import unicodedata
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Protocol
 
 from app import ferramentas, metricas, roteiro
 from app import llm as llm_modulo
+from app.ficha import dados_inequivocos
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
 from app.privacidade import remover_cpf
 from app.prompts import BOAS_VINDAS, CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
@@ -119,7 +122,8 @@ class Turno:
     ferramentas: list[str] = field(default_factory=list)
     rodadas: int = 0
     # Dados que o lead contou neste turno, já conferidos por registrar_lead
-    # (só os campos enviados). Vêm também no turno que termina em passagem.
+    # (só os campos enviados), mais o que app/ficha.py leu das mensagens novas.
+    # Vêm também no turno que termina em passagem.
     lead: dict[str, Any] | None = None
 
 
@@ -154,7 +158,27 @@ def respond(
     historico_completo é a conversa inteira antes das novas (padrão: history):
     se a explicação já saiu e as perguntas de valor desde a abertura
     dependem do começo dela, que o corte do histórico deixa de fora.
+
+    A ficha do lead (Turno.lead) sai completada com o inequívoco das
+    mensagens novas em qualquer turno, também nos que não chamam a IA; o que
+    a IA registrou vence.
     """
+    turno = _responder(messages, history, llm, has_attachment, limite_historico, perfil, momento, historico_completo)
+    ditos = dados_inequivocos(messages)
+    return replace(turno, lead={**ditos, **(turno.lead or {})}) if ditos else turno
+
+
+def _responder(
+    messages: Sequence[str],
+    history: Sequence[MensagemDaConversa] | None,
+    llm: llm_modulo.ClienteLLM | None,
+    has_attachment: bool,
+    limite_historico: int | None,
+    perfil: str | None,
+    momento: datetime | None,
+    historico_completo: Sequence[MensagemDaConversa] | None,
+) -> Turno:
+    """O turno sem o complemento da ficha; os parâmetros são os de respond."""
     conversa_inteira = historico_completo if historico_completo is not None else history or ()
     if has_attachment:
         return _passagem(HandoffReason.DOCUMENTS, history or ())

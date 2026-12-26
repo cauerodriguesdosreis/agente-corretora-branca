@@ -7,6 +7,7 @@ import pytest
 
 from app.llm import (
     HISTORICO_PADRAO,
+    MAX_TENTATIVAS_EXTRAS,
     MAX_TOKENS_SAIDA,
     TEMPERATURA,
     ClienteChat,
@@ -19,6 +20,8 @@ from app.llm import (
 
 CONFIG = ConfiguracaoLLM(base_url="https://provedor.exemplo/v1/", api_key="chave-teste", model="modelo-teste")
 TEXTO_DO_LEAD = "Oi, tenho interesse no apartamento"
+# Sem isto, cada teste de 429 esperaria 3,5 s entre as tentativas do SDK.
+SEM_ESPERA = {"retry-after-ms": "1"}
 CHAT = [{"role": "user", "content": TEXTO_DO_LEAD}]
 
 
@@ -176,7 +179,7 @@ def test_429_vira_limite_de_requisicoes():
     cliente = cliente_com(
         lambda pedido: httpx2.Response(
             429,
-            headers={"retry-after": "0"},
+            headers=SEM_ESPERA,
             json={"error": {"code": "RateLimitReached", "message": "Rate limit"}},
         )
     )
@@ -184,6 +187,14 @@ def test_429_vira_limite_de_requisicoes():
     with pytest.raises(LimiteDoProvedor) as erro:
         cliente.completar(CHAT)
     assert (erro.value.motivo, erro.value.status, erro.value.mensagens) == ("limite_de_requisicoes", 429, 1)
+
+
+def test_429_passageiro_responde_na_quarta_tentativa():
+    respostas = [httpx2.Response(429, headers=SEM_ESPERA, json={"error": {"message": "limite"}}) for _ in range(3)]
+    respostas.append(httpx2.Response(200, json=resposta_do_chat("Oie!")))
+
+    assert cliente_com(lambda pedido: respostas.pop(0)).completar(CHAT) == "Oie!"
+    assert respostas == []
 
 
 @pytest.mark.parametrize(
@@ -228,10 +239,17 @@ def test_cada_chamada_anota_tokens_e_latencia_no_turno(cliente):
 def test_chamada_recusada_por_limite_tambem_conta_no_turno():
     from app.metricas import Consumo, medir
 
-    cliente = cliente_com(lambda pedido: httpx2.Response(429, json={"error": {"message": "limite"}}))
+    tentativas = []
+
+    def recusar(pedido):
+        tentativas.append(pedido)
+        return httpx2.Response(429, headers=SEM_ESPERA, json={"error": {"message": "limite"}})
+
+    cliente = cliente_com(recusar)
     consumo = Consumo()
     with medir(consumo), pytest.raises(LimiteDoProvedor):
         cliente.completar(CHAT)
 
-    # max_retries=1: a nova tentativa fica dentro da mesma chamada do SDK.
+    # max_retries=3: as novas tentativas ficam dentro da mesma chamada do SDK.
+    assert len(tentativas) == 1 + MAX_TENTATIVAS_EXTRAS == 4
     assert (consumo.chamadas, consumo.tokens_entrada, consumo.tokens_saida) == (1, 0, 0)

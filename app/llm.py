@@ -39,6 +39,14 @@ MAX_TOKENS_SAIDA = 500
 # O lead espera no WhatsApp; mais que isso, melhor desistir e não responder
 # do que mandar uma resposta minutos depois.
 TIMEOUT_SEGUNDOS = 20
+# Novas tentativas do SDK para 429, 5xx, 408, 409, timeout e queda de conexão:
+# o limite por minuto do provedor costuma passar em segundos, e com uma só o
+# lead ficava sem resposta. O SDK espera 0,5 s, 1 s e 2 s entre elas, ou o que
+# o provedor pedir em Retry-After, até 2 min. Pior caso de uma chamada: 4
+# tentativas de 20 s + 3,5 s = 83,5 s sem Retry-After; com 2 min pedidos nas
+# três, 440 s. Um turno faz até 4 chamadas (rodadas de ferramentas, a só de
+# registro e a resposta).
+MAX_TENTATIVAS_EXTRAS = 3
 
 VARIAVEIS = ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
 VARIAVEL_HISTORICO = "LLM_MAX_HISTORY_MESSAGES"
@@ -145,9 +153,7 @@ class ClienteChat:
             base_url=config.base_url,
             api_key=config.api_key,
             timeout=TIMEOUT_SEGUNDOS,
-            # Uma nova tentativa cobre um 429 ou 5xx passageiro sem deixar o
-            # lead esperando demais.
-            max_retries=1,
+            max_retries=MAX_TENTATIVAS_EXTRAS,
             http_client=http_client,
         )
 

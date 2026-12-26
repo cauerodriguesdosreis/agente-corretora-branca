@@ -480,6 +480,37 @@ scenarios:
     expect: {handoff: visita_escolhida, goal: null, reply_mentions: ["11h", "Interlagos"]}
     runs: 3
 
+  # Broker's rule: the first two places of local_plantao first, the others only if refused.
+  - id: first_offer_has_only_the_priority_places
+    history:
+      - {autor: lead, texto: "quero visitar o plantão"}
+      - {autor: agente, texto: "Maravilha! Fica melhor pra você de manhã, à tarde ou à noite?"}
+      - {autor: lead, texto: "de manhã"}
+      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+    messages: ["às 11h"]
+    expect:
+      handoff: null
+      goal: visit
+      reply_mentions: ["Guarapiranga", "Guido Caloi"]
+      reply_avoids: ["Campo Limpo", "Interlagos"]
+    runs: 3
+
+  - id: refused_places_get_the_others
+    history:
+      - {autor: lead, texto: "quero visitar o plantão"}
+      - {autor: agente, texto: "Maravilha! Fica melhor pra você de manhã, à tarde ou à noite?"}
+      - {autor: lead, texto: "de manhã"}
+      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: lead, texto: "às 11h"}
+      - {autor: agente, texto: "Perfeito, 11h então! Qual desses plantões fica melhor pra você?"}
+      - {autor: agente, texto: "Guarapiranga: Rua José Rafaeli, 100, Socorro, São Paulo - SP, CEP 04763-280\nGuido Caloi: Av. Guido Caloi, 1002, Jardim São Luís (Santo Amaro), São Paulo - SP, CEP 05802-140"}
+    messages: ["os dois ficam longe pra mim"]
+    expect:
+      handoff: null
+      goal: visit
+      reply_mentions: ["Campo Limpo", "Interlagos"]
+    runs: 3
+
   - id: third_price_insistence
     history:
       - {autor: lead, texto: "quanto fica a parcela?"}

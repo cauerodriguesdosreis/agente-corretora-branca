@@ -273,7 +273,8 @@ def test_horarios_manha_no_primeiro_dia_depois_de_hoje(relogio):
         "encontrou": True,
         "dia": "quinta-feira, 17/12",
         "horarios": ["9h", "11h"],
-        "locais": LOCAIS,
+        "locais_prioritarios": LOCAIS[:2],
+        "outros_locais": LOCAIS[2:],
     }
 
 
@@ -776,3 +777,35 @@ def test_pergunta_onde_fica(texto, esperado):
 )
 def test_pergunta_o_periodo(balao, esperado):
     assert ferramentas.pergunta_o_periodo(balao) is esperado
+
+
+# --- prioridade dos locais ---------------------------------------------------------------
+
+
+def test_prioridade_dos_locais_segue_a_ordem_da_planilha(relogio, pasta_dados):
+    relogio(2026, 12, 16)
+    arquivo = pasta_dados / "agenda_plantao.csv"
+    texto = arquivo.read_text(encoding="utf-8")
+    trocado = texto.replace("Guarapiranga, Guido Caloi, Campo Limpo e Interlagos", "Interlagos, Campo Limpo e Guarapiranga")
+    assert trocado != texto
+    arquivo.write_text(trocado, encoding="utf-8")
+    fonte_dados.limpar_cache()
+
+    resultado = consultar_horarios_plantao("manha")
+
+    assert [l["local"] for l in resultado["locais_prioritarios"]] == ["Interlagos", "Campo Limpo"]
+    assert [l["local"] for l in resultado["outros_locais"]] == ["Guarapiranga"]
+    assert all(l["endereco"] for l in resultado["locais_prioritarios"] + resultado["outros_locais"])
+
+
+@pytest.mark.parametrize("local", [l["local"] for l in LOCAIS])
+def test_qualquer_plantao_pedido_pelo_nome_vale_na_visita(local):
+    resultado = passar_para_corretora("visita_escolhida", "quinta-feira, 17/12", "11h", local)
+    assert resultado["local"] == local
+
+
+def test_sem_horario_aceita_a_regiao_de_quem_recusou_todos_os_locais():
+    assert passar_para_corretora("sem_horario", preferencia="plantão na Zona Leste") == {
+        "passagem": "sem_horario",
+        "preferencia": "plantão na Zona Leste",
+    }

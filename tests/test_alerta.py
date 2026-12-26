@@ -53,7 +53,7 @@ def test_texto_traz_numero_motivo_e_visita():
 def test_texto_do_sem_horario_traz_a_preferencia():
     texto = texto_do_alerta(LEAD, "sem_horario", {"preferencia": "sábado de manhã"})
 
-    assert "combine o horário com o cliente" in texto
+    assert "combine a visita com o cliente" in texto
     assert "Prefere: sábado de manhã" in texto
     assert "Visita" not in texto
 

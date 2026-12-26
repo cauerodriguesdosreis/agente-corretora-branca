@@ -165,3 +165,10 @@ def test_visita_comeca_pela_pergunta_do_periodo():
     )
     assert "Se ele já escolheu o local, não pergunte de novo" in visita
     assert "Lead: prefiro visitar primeiro\nVocê:\nPerfeito! Fica melhor pra você de manhã, à tarde ou à noite?" in texto
+
+
+def test_visita_oferece_primeiro_os_locais_prioritarios():
+    texto = prompt_do_sistema()
+    assert "perto de onde ele mora ou trabalha" not in texto
+    assert 'ofereça os dois de "locais_prioritarios"' in texto
+    assert '"outros_locais" nunca aparecem na primeira oferta' in texto

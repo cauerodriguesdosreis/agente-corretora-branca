@@ -40,7 +40,7 @@ MOTIVOS = {
     "visita_escolhida": "escolheu a visita, falta confirmar",
     "insistiu_em_valor": "insistiu em saber valores",
     "irritado": "ficou irritado com o atendimento",
-    "sem_horario": "nenhum horário oferecido serviu; combine o horário com o cliente",
+    "sem_horario": "nenhum horário ou local oferecido serviu; combine a visita com o cliente",
 }
 
 # Modelo cadastrado na YCloud, na conta do remetente. Corpo:

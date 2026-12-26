@@ -1334,7 +1334,7 @@ def test_plantao_depois_de_tanto_faz_consulta_os_locais_de_novo():
 
 
 def test_plantao_para_dizer_o_endereco_nao_precisa_do_periodo():
-    assert _consulta_plantao("onde fica o plantão?", DEPOIS_DA_PERGUNTA_5)["locais"]
+    assert _consulta_plantao("onde fica o plantão?", DEPOIS_DA_PERGUNTA_5)["locais_prioritarios"]
 
 
 # --- Ficha completada pelo código ---------------------------------------------

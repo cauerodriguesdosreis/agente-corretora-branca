@@ -31,6 +31,9 @@ _COLUNA_PERIODO = {"manha": "horario_manha", "tarde": "horario_tarde", "noite": 
 # horário fora da janela ou de dia sem plantão. Os testes conferem que
 # cabem nas janelas da agenda_plantao.csv.
 HORARIOS_POR_PERIODO = {"manha": ("9h", "11h"), "tarde": ("14h", "16h"), "noite": ("19h", "19h30")}
+# Locais que o agente oferece primeiro: os primeiros de local_plantao. Quem
+# define a prioridade é a ordem da planilha, nunca um nome no código.
+LOCAIS_PRIORITARIOS = 2
 # Datas sem plantão mesmo caindo em dia ativo (dia/mês).
 FERIADOS = ((12, 25), (1, 1))
 # Vésperas de Natal e Ano Novo: a corretora atende de manhã e à tarde, não à noite.
@@ -237,6 +240,8 @@ def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> d
     a noite de 24/12 e 31/12, dia inativo e período "Apenas combinando". Com dia_semana, procura a
     próxima vez daquele dia. Cada local vem com o endereço, para o lead
     saber aonde ir antes de escolher: depois da escolha, quem fala é a ponte.
+    Os locais vêm separados: outros_locais só servem se o lead recusar os
+    prioritários (regra da corretora).
     """
     chave_periodo = _normalizar(_texto_opcional("periodo", periodo) or "")
     if chave_periodo not in PERIODOS:
@@ -254,11 +259,13 @@ def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> d
         linha = agenda.get(DIAS_SEMANA[dia.weekday()])
         if not _tem_plantao(dia, linha, chave_periodo):
             continue
+        locais = _com_endereco(separar_locais(linha["local_plantao"]), dados)
         return {
             "encontrou": True,
             "dia": f"{NOMES_DIAS[dia.weekday()]}, {dia:%d/%m}",
             "horarios": list(HORARIOS_POR_PERIODO[chave_periodo]),
-            "locais": _com_endereco(separar_locais(linha["local_plantao"]), dados),
+            "locais_prioritarios": locais[:LOCAIS_PRIORITARIOS],
+            "outros_locais": locais[LOCAIS_PRIORITARIOS:],
         }
     return {"encontrou": False, "motivo": "sem plantão nesse dia e período; só combinando com a Corretora Branca"}
 
@@ -320,8 +327,8 @@ def passar_para_corretora(
     do plantão e dia no formato de consultar_horarios_plantao. Faltando ou
     fora disso, o erro volta para a IA perguntar ao lead.
 
-    Em sem_horario, a preferência do lead (dia e horário que ficam melhor
-    para ele) é obrigatória: a corretora acerta o horário com ela, e o lead
+    Em sem_horario, a preferência do lead (dia e horário, ou a região, se
+    ele recusou todos os locais) é obrigatória: a corretora acerta o horário com ela, e o lead
     lê na ponte que foi anotada. Sem ela, o erro manda a IA perguntar.
     """
     chave = _normalizar(_texto_opcional("motivo", motivo) or "")
@@ -503,12 +510,13 @@ def _preferencia(valor: Any) -> str:
     texto = " ".join((_texto_opcional("preferencia", valor) or "").split())
     if not texto:
         raise ValueError(
-            "para sem_horario falta preferencia: pergunte ao lead qual dia e horário ficam melhor pra ele"
+            "para sem_horario falta preferencia: pergunte ao lead qual dia e horário ficam melhor pra ele "
+            "(ou qual região, se ele recusou todos os locais)"
         )
     if len(texto) > MAX_PREFERENCIA or any(c in texto for c in "{}"):
         raise ValueError(
-            f"preferencia deve ser curta (até {MAX_PREFERENCIA} letras), só o dia e o horário que o lead disse. "
-            "Ex.: sábado de manhã"
+            f"preferencia deve ser curta (até {MAX_PREFERENCIA} letras), só o dia, o horário ou a região "
+            "que o lead disse. Ex.: sábado de manhã"
         )
     # Sem ponto no fim: a ponte continua a frase depois dela.
     return texto.rstrip(".!")
@@ -746,7 +754,8 @@ FERRAMENTAS: list[dict[str, Any]] = [
             "name": "consultar_horarios_plantao",
             "description": (
                 "Escolhe o próximo dia com plantão de vendas no período pedido e devolve o dia, "
-                "dois horários e os locais com o endereço. Use quando o lead quer visitar e já disse o "
+                "dois horários e os locais com o endereço. Ofereça primeiro só os locais_prioritarios; "
+                "outros_locais, só se o lead recusar os dois ou pedir um deles pelo nome. Use quando o lead quer visitar e já disse o "
                 "período, ou para saber o endereço de um plantão."
             ),
             "parameters": {
@@ -777,8 +786,8 @@ FERRAMENTAS: list[dict[str, Any]] = [
                 "visita_escolhida (o lead já escolheu horário e local; dia, horario e local são "
                 "obrigatórios e vêm de consultar_horarios_plantao), insistiu_em_valor (terceira "
                 "pergunta de valor), irritado (o lead se irritou) e sem_horario (nenhum horário "
-                "oferecido serviu e o lead já disse o dia e o horário que prefere; preferencia é "
-                "obrigatória). Se voltar erro, pergunte ao lead o que falta."
+                "oferecido serviu e o lead já disse o dia e o horário que prefere, ou ele recusou todos os "
+                "locais e já disse a região; preferencia é obrigatória). Se voltar erro, pergunte ao lead o que falta."
             ),
             "parameters": {
                 "type": "object",
@@ -798,7 +807,7 @@ FERRAMENTAS: list[dict[str, Any]] = [
                     },
                     "preferencia": {
                         "type": "string",
-                        "description": "Só em sem_horario: o dia e o horário que o lead disse que prefere, curto. Ex.: sábado de manhã.",
+                        "description": "Só em sem_horario: o dia e o horário que o lead disse que prefere, ou a região, se ele recusou todos os locais, curto. Ex.: sábado de manhã; plantão na Zona Leste.",
                     },
                 },
                 "required": ["motivo"],

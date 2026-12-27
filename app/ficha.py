@@ -20,8 +20,8 @@ _ENTRE_ORACOES = re.compile(
     r"preciso|recebo|estou|to|vou|nao)\b)"
 )
 # Negação, dúvida, condição ou alternativa na mesma oração: não é inequívoco.
-_INCERTO = re.compile(r"\b(nao|nem|nunca|se|ou|acho|talvez|sera|quase|caso|quando)\b")
-_OUTRA_PESSOA = re.compile(
+INCERTO = re.compile(r"\b(nao|nem|nunca|se|ou|acho|talvez|sera|quase|caso|quando)\b")
+OUTRA_PESSOA = re.compile(
     r"\b(marido|esposa|esposo|mulher|namorad[oa]|noiv[oa]|companheir[oa]|parceir[oa]|conjuge|mae|pai|pais|irmaos?|irmas?|"
     r"filh[oa]s?|amig[oa]s?|sogr[oa]|ti[oa]|prim[oa]|cunhad[oa]|ele|ela|eles|elas|dele|dela)\b"
 )
@@ -46,17 +46,17 @@ def dados_inequivocos(mensagens: Sequence[str | None]) -> dict[str, str]:
     Valores diferentes para o mesmo campo ("sou CLT", "aliás, sou autônoma")
     também são dúvida: fica para a IA.
     """
-    oracoes = [oracao for texto in mensagens if texto for oracao in _oracoes(texto)]
-    if any(oracao.startswith("ou ") for oracao, _ in oracoes):
+    ditas = [oracao for texto in mensagens if texto for oracao in oracoes(texto)]
+    if any(oracao.startswith("ou ") for oracao, _ in ditas):
         return {}
     composicoes: set[str] = set()
     vinculos: set[str] = set()
     junta_renda = False
-    for oracao, pergunta in oracoes:
-        if _INCERTO.search(oracao):
+    for oracao, pergunta in ditas:
+        if INCERTO.search(oracao):
             continue
         junta_renda = junta_renda or bool(_JUNTA_RENDA.search(oracao))
-        if pergunta or _OUTRA_PESSOA.search(oracao):
+        if pergunta or OUTRA_PESSOA.search(oracao):
             continue
         if _SO_NO_MEU_NOME.search(oracao) and not _OUTRO_ASSUNTO.search(oracao):
             composicoes.add("individual")
@@ -71,7 +71,7 @@ def dados_inequivocos(mensagens: Sequence[str | None]) -> dict[str, str]:
     return dados
 
 
-def _oracoes(texto: str) -> list[tuple[str, bool]]:
+def oracoes(texto: str) -> list[tuple[str, bool]]:
     """Orações sem acento e em minúsculas, e se cada uma é a pergunta da frase.
 
     Só a última oração antes do "?" é pergunta: em "sou autônomo, consigo
@@ -80,9 +80,9 @@ def _oracoes(texto: str) -> list[tuple[str, bool]]:
     # "é" não é o "e" que separa orações: vira "eh" antes de perder o acento.
     texto = re.sub(r"\bé\b", "eh", unicodedata.normalize("NFC", texto), flags=re.IGNORECASE)
     simples = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode().lower()
-    oracoes = []
+    ditas = []
     for frase in _FRASE.findall(simples):
         partes = [" ".join(re.findall(r"[a-z0-9]+", p)) for p in _ENTRE_ORACOES.split(frase)]
         partes = [p for p in partes if p]
-        oracoes.extend((p, "?" in frase and i == len(partes) - 1) for i, p in enumerate(partes))
-    return oracoes
+        ditas.extend((p, "?" in frase and i == len(partes) - 1) for i, p in enumerate(partes))
+    return ditas

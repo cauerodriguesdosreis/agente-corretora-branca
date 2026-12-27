@@ -484,6 +484,12 @@ def ofereceu_horarios(texto: str | None) -> bool:
     return any(all(re.search(rf"\b{h}\b", busca) for h in horarios) for horarios in HORARIOS_POR_PERIODO.values())
 
 
+def ofereceu_algum_horario(texto: str | None) -> bool:
+    """A mensagem cita um dos horários de visita, mesmo sozinho ("às 11h")."""
+    busca = _texto_de_busca(texto or "")
+    return any(re.search(rf"\b{horario}\b", busca) for horario in HORARIOS_OFERECIDOS)
+
+
 def erro_de_periodo(
     do_lead: Sequence[str | None],
     novas: Sequence[str | None],

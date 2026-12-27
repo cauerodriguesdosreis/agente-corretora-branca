@@ -712,7 +712,7 @@ def test_desculpa_vem_antes_da_resposta_e_depois_da_apresentacao():
 async def test_retomada_responde_cada_conversa_com_desculpa(banco):
     banco.linhas.append(Linha(LEAD, "wamid.agente.antes", "agente", "text", "Oi!", DE_DIA))
     banco.linhas.append(Linha(OUTRO, "wamid.agente.antes2", "agente", "text", "Oi!", DE_DIA))
-    primeira = banco.gravar_do_lead("quero visitar")
+    primeira = banco.gravar_do_lead("tem em Interlagos?")
     segunda = banco.gravar_do_lead("tem em Interlagos?", telefone=OUTRO)
     envio = EnvioFalso()
 
@@ -1075,7 +1075,7 @@ async def test_ligar_de_manha_retoma_quem_recebeu_a_boas_vindas_sem_desculpa(ban
 
 async def test_desligado_sem_boas_vindas_retoma_com_desculpa(banco, envio):
     banco.linhas.append(Linha(LEAD, "wamid.agente.antes", "agente", "text", "Oi!", DE_DIA))
-    mensagem = banco.gravar_do_lead("quero visitar")
+    mensagem = banco.gravar_do_lead("tem em Interlagos?")
 
     await retomar(
         [_pendente_noturno(mensagem, False)], espaco=0, espera=0, llm=IAFalsa("Maravilha!"), enviar=envio, agora=lambda: DE_DIA
@@ -1085,7 +1085,7 @@ async def test_desligado_sem_boas_vindas_retoma_com_desculpa(banco, envio):
 
 
 async def test_retomada_de_conversa_ja_respondida_nao_responde_de_novo(banco, envio, capsys):
-    mensagem = banco.gravar_do_lead("quero visitar")
+    mensagem = banco.gravar_do_lead("tem em Interlagos?")
     pendente = _pendente_noturno(mensagem, False)
     # LIGAR e a retomada da manhã pegaram a mesma conversa.
     await retomar([pendente], espaco=0, espera=0, llm=IAFalsa("Maravilha!"), enviar=envio, agora=lambda: DE_DIA)

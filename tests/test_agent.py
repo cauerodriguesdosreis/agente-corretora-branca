@@ -1279,7 +1279,10 @@ def _consulta_plantao(mensagem, historico, **extras):
     return json.loads(ia.chamadas[1][-1]["content"])
 
 
-@pytest.mark.parametrize("mensagem", ["prefiro visitar primeiro", "boa tarde, prefiro visitar", "Boa noite! quero visitar"])
+@pytest.mark.parametrize(
+    "mensagem",
+    ["prefiro visitar no sábado", "boa tarde, prefiro visitar com minha esposa", "Boa noite! quero visitar o de Interlagos"],
+)
 def test_plantao_sem_periodo_volta_erro_para_a_ia(mensagem, capsys):
     assert _consulta_plantao(mensagem, DEPOIS_DA_PERGUNTA_5) == {
         "erro": "o lead ainda não disse o período: pergunte se prefere manhã, tarde ou noite"

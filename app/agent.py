@@ -7,6 +7,8 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
 1. check_inbound nas mensagens novas do lead. Com motivo de passagem, a IA
    nem é chamada: quem continua é a corretora. Sem passagem, no primeiro
    contato vai a abertura fixa do roteiro (app/roteiro.py), também sem IA.
+   Depois dela, quem só pede a visita recebe PERGUNTA_DO_PERIODO, sem IA
+   (atalho_da_visita).
 2. IA com o prompt de sistema, o histórico e as mensagens novas, podendo
    consultar as ferramentas (app/ferramentas.py) por até MAX_RODADAS_FERRAMENTAS
    rodadas; na seguinte, tool_choice "none" obriga a responder em texto.
@@ -47,6 +49,7 @@ from app.ficha import dados_inequivocos
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
 from app.privacidade import remover_cpf
 from app.prompts import BOAS_VINDAS, CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
+from app.visita import so_pede_visita
 
 MAX_BALOES = 3
 # Antes da ponte, quando a passagem vem já na primeira mensagem (MEI,
@@ -80,6 +83,8 @@ CONSULTAR_DOCUMENTOS = "consultar_documentos"
 ABERTURA_DA_LISTA = "Maravilha! Vou te passar o que é necessário:"
 # Única pergunta depois da lista: a IA emendava a pergunta 5 depois dela.
 FECHAMENTO_DA_LISTA = "Consegue me mandar por aqui mesmo?"
+# Resposta a quem só pede a visita (atalho_da_visita): a do exemplo do sistema.md.
+PERGUNTA_DO_PERIODO = "Perfeito! Fica melhor pra você de manhã, à tarde ou à noite?"
 # Resposta à pergunta 1 que já conta um contato anterior ("já fiz análise e
 # reprovou por restrição"): se ela mesma passa a conversa, a IA não roda e o
 # código anota o contato, com o texto do lead como motivo.
@@ -189,6 +194,9 @@ def _responder(
             return _passagem(motivo, history or (), lead=contato_na_resposta_a_pergunta_1(messages, history or ()))
     if precisa_de_abertura(conversa_inteira):
         return _abertura(conversa_inteira, perfil, momento)
+    if atalho_da_visita(conversa_inteira, messages):
+        print("Visita: pedido direto, pergunta do período sem a IA")
+        return Turno(text=PERGUNTA_DO_PERIODO, baloes=[PERGUNTA_DO_PERIODO])
 
     cliente = llm or llm_modulo.cliente_padrao()
     limite = limite_historico or llm_modulo.ler_limite_historico()
@@ -278,6 +286,24 @@ def erro_de_periodo(history: Sequence[MensagemDaConversa], messages: Sequence[st
         novas=messages,
         do_agente=[m.texto for m in history if m.autor == "agente"],
         ultima_fala=ultima_fala,
+    )
+
+
+def atalho_da_visita(history: Sequence[MensagemDaConversa], messages: Sequence[str | None]) -> bool:
+    """O lead só pediu a visita e o período ainda está em aberto: o código pergunta, sem a IA.
+
+    history é a conversa inteira. Se o período já foi dito ou perguntado, ou
+    se já se falou de horário (o agente ou a corretora), a visita está
+    andando e quem continua é a IA.
+    """
+    if not so_pede_visita(messages):
+        return False
+    if any(ferramentas.fala_de_periodo(m.texto) for m in history if m.autor == "lead"):
+        return False
+    return not any(
+        ferramentas.pergunta_o_periodo(m.texto) or ferramentas.ofereceu_algum_horario(m.texto)
+        for m in history
+        if m.autor != "lead"
     )
 
 

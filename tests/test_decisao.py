@@ -146,6 +146,14 @@ def test_dados_de_quem_compra_junto_nao_viram_os_do_lead():
     assert feita.ficha == {"vinculo_outra_pessoa": "autonomo", "composicao_renda": "composta"}
 
 
+@pytest.mark.parametrize("modo", ["pergunta", "incerto", "passado", "nega"])
+def test_so_o_que_ele_afirma_entra_na_ficha(modo):
+    renda = replace(EXPLICADO, etapa=e.RENDA)
+    assert agir(renda, s("composicao", "composta", modo), s("vinculo", "clt", modo), ficha={}).ficha == {}
+    contato = agir(Andamento(e.CONTATO), s("contato_anterior", "ja_visitou", "passado"), ficha={})
+    assert contato.ficha["contato_anterior"] is True
+
+
 def test_visita_de_antes_ou_de_outra_pessoa_nao_e_pedido():
     for sinal in (s("pede_visita", modo="passado"), s("pede_visita", de_quem="outra_pessoa")):
         assert agir(EXPLICADO, sinal).andamento.quer is None

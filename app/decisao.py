@@ -191,7 +191,9 @@ def _ficha(sinais: Sequence[Sinal], ficha: Mapping[str, Any]) -> dict[str, Any]:
     """Os campos da ficha que estes sinais mudam."""
     novos: dict[str, Any] = {}
     for sinal in sinais:
-        if sinal.modo == "nega" or sinal.de_quem == "outra_pessoa":
+        # Pergunta, dúvida e vínculo antigo não são fato; o contato anterior é passado por natureza.
+        modos = ("afirma", "passado") if sinal.nome in ("contato_anterior", "motivo_contato") else ("afirma",)
+        if sinal.modo not in modos or sinal.de_quem == "outra_pessoa":
             continue
         junto = sinal.de_quem == "compra_junto"
         match sinal.nome:

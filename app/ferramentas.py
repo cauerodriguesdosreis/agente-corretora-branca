@@ -644,6 +644,12 @@ def _renda(valor: Any) -> float:
 # --- explicação do programa ----------------------------------------------------
 
 EXPLICAR_PROGRAMA = "explicar_programa"
+# O lead não respondeu à pergunta 1: a IA mandava "nao" por falta de opção, e
+# a ficha ganhava um primeiro contato que ele nunca disse.
+NAO_DISSE = "nao_disse"
+ERRO_PEDIU_VISITA = (
+    "o lead pediu a visita: não mande a explicação nem faça as perguntas 1, 3, 4 e 5; siga a seção Visita"
+)
 
 
 def explicar_programa(contato_anterior: str, motivo: str | None = None) -> dict[str, Any]:
@@ -651,16 +657,21 @@ def explicar_programa(contato_anterior: str, motivo: str | None = None) -> dict[
 
     contato_anterior é obrigatório: sim se o lead já visitou, fez análise ou
     falou com algum corretor. O motivo, só se ele contou; o agente nunca
-    pergunta. Sem contato anterior, é o primeiro contato.
+    pergunta. Sem contato anterior, é o primeiro contato. Com nao_disse, a
+    explicação vai e a ficha fica sem contato_anterior e sem estagio.
     """
-    if _texto_opcional("contato_anterior", contato_anterior) is None:
-        raise ValueError("falta contato_anterior: sim ou nao, pela resposta do lead à pergunta 1")
-    dados = _contato_anterior(contato_anterior, None)
-    if dados["contato_anterior"]:
-        dados.update(_contato_anterior(None, motivo))
-        dados["contato_anterior"] = True
-    else:
-        dados["estagio"] = "primeiro_contato"
+    resposta = _texto_opcional("contato_anterior", contato_anterior)
+    if resposta is None:
+        raise ValueError("falta contato_anterior: sim, nao ou nao_disse, pela resposta do lead à pergunta 1")
+    dados: dict[str, Any] = {}
+    if _normalizar(resposta).replace(" ", "_") != NAO_DISSE:
+        if _normalizar(resposta) not in RESPOSTAS_SIM_NAO:
+            raise ValueError("contato_anterior deve ser sim, nao ou nao_disse")
+        dados = _contato_anterior(resposta, None)
+        if dados["contato_anterior"]:
+            dados.update(_contato_anterior(None, motivo))
+        else:
+            dados["estagio"] = "primeiro_contato"
     return {"explicacao": "o sistema envia a explicação agora; não escreva nada sobre ela", "registrado": dados}
 
 
@@ -881,7 +892,8 @@ FERRAMENTAS: list[dict[str, Any]] = [
         "function": {
             "name": EXPLICAR_PROGRAMA,
             "description": (
-                "Chame logo depois que o lead responder à pergunta 1, seja qual for a resposta. O sistema "
+                "Chame logo depois que o lead responder à pergunta 1, seja qual for a resposta, menos se ele "
+                "pediu a visita: aí siga a seção Visita. O sistema "
                 "envia a explicação do programa, que já termina com a pergunta 3: não escreva a explicação "
                 "nem a pergunta 3. Se o lead também perguntou algo, responda em uma frase no texto desta "
                 "mesma vez. Uma vez por conversa."
@@ -891,8 +903,11 @@ FERRAMENTAS: list[dict[str, Any]] = [
                 "properties": {
                     "contato_anterior": {
                         "type": "string",
-                        "enum": list(RESPOSTAS_SIM_NAO),
-                        "description": "sim se ele já visitou, fez análise ou conversou com algum corretor antes.",
+                        "enum": [*RESPOSTAS_SIM_NAO, NAO_DISSE],
+                        "description": (
+                            "sim se ele já visitou, fez análise ou conversou com algum corretor antes; nao só se ele "
+                            "disse que é o primeiro contato; nao_disse se ele não respondeu isso. Nunca deduza."
+                        ),
                     },
                     "motivo": {
                         "type": "string",

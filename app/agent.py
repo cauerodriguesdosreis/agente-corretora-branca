@@ -19,7 +19,9 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    perguntado a ele, ou para dizer o endereço); antes, volta erro.
    explicar_programa válida também: vai a explicação de roteiro.md, com o
    balão da IA antes, se houver. Pergunta 3 sem a ferramenta, com a
-   explicação ainda não enviada, vira a explicação (com_explicacao).
+   explicação ainda não enviada, vira a explicação (com_explicacao). Se o
+   lead pediu a visita nas mensagens novas, nenhuma das duas vale: a
+   ferramenta volta erro, e a pergunta 3 dá lugar à do período.
    registrar_lead só confere os dados do lead; quem grava é o atendimento,
    com o Turno.lead. Uma rodada só dela não gasta as MAX_RODADAS_FERRAMENTAS
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
@@ -49,7 +51,7 @@ from app.ficha import dados_inequivocos
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
 from app.privacidade import remover_cpf
 from app.prompts import BOAS_VINDAS, CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
-from app.visita import so_pede_visita
+from app.visita import pede_visita, so_pede_visita
 
 MAX_BALOES = 3
 # Antes da ponte, quando a passagem vem já na primeira mensagem (MEI,
@@ -211,7 +213,11 @@ def _responder(
     if conversa.explicacao:
         return _explicacao(conversa.texto, history or (), extras)
     rascunho = normalizar_saida(conversa.texto)
-    if not ja_explicou and faz_pergunta_3(rascunho):
+    if not ja_explicou and faz_pergunta_3(rascunho) and any(pede_visita(texto) for texto in messages):
+        # Sem isto, a pergunta 3 traria a explicação que a ferramenta recusou.
+        print("Visita: pergunta 3 tirada, o lead pediu a visita")
+        rascunho = _visita_no_lugar_da_pergunta_3(rascunho, periodo_em_aberto=sem_periodo is not None)
+    elif not ja_explicou and faz_pergunta_3(rascunho):
         # A explicação é texto fixo: a da IA, com a pergunta 3, não sai.
         print("Explicação: pergunta 3 sem a ferramenta, a sequência vai no lugar")
         baloes = roteiro.explicacao()
@@ -325,6 +331,18 @@ def tirar_pergunta_3(balao: str) -> str:
     """O balão sem a frase da pergunta 3, que já fecha a explicação; o resto fica."""
     resto = _FRASE.sub(lambda frase: "" if _e_pergunta_3(frase.group()) else frase.group(), balao)
     return "\n".join(" ".join(linha.split()) for linha in resto.splitlines() if linha.strip())
+
+
+def _visita_no_lugar_da_pergunta_3(rascunho: str, periodo_em_aberto: bool) -> str:
+    """O rascunho sem a pergunta 3 e, se ainda falta o período, com a pergunta dele no fim.
+
+    Só a pergunta 3 no rascunho e o período já dito: fica como a IA escreveu,
+    porque o lead não pode ficar sem resposta.
+    """
+    baloes = [b for b in (tirar_pergunta_3(b) for b in _LINHA_EM_BRANCO.split(rascunho)) if b]
+    if periodo_em_aberto and not any(ferramentas.pergunta_o_periodo(b) for b in baloes):
+        baloes.append(PERGUNTA_DO_PERIODO)
+    return "\n\n".join(baloes) or rascunho
 
 
 def _e_pergunta_3(frase: str) -> bool:
@@ -510,7 +528,10 @@ def _conversar(
 def _executar(chamada: Any, conversa: _Conversa) -> str:
     """Executa uma tool_call, anota o nome para o log e junta os dados do lead."""
     nome = chamada.function.name
-    if nome == ferramentas.EXPLICAR_PROGRAMA and conversa.ja_explicou:
+    if nome == ferramentas.EXPLICAR_PROGRAMA and any(pede_visita(texto) for texto in conversa.novas):
+        print("Explicação: recusada, o lead pediu a visita")
+        resultado = json.dumps({"erro": ferramentas.ERRO_PEDIU_VISITA}, ensure_ascii=False)
+    elif nome == ferramentas.EXPLICAR_PROGRAMA and conversa.ja_explicou:
         # Uma vez por conversa: o erro volta para a IA seguir o roteiro.
         resultado = json.dumps(
             {"erro": "a explicação já foi enviada nesta conversa: siga o roteiro da pergunta seguinte"},

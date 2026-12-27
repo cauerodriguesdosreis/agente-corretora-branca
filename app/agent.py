@@ -33,8 +33,8 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    é o código (montar_lista): o texto legível dela antes, a abertura com a
    lista inteira da ferramenta e o fechamento.
    Antes de tudo isso, o parêntese explicativo sai (tirar_parenteses).
-   Texto quebrado ("...", "Oops", balão sem letra; app/legibilidade.py) não
-   sai: a IA é chamada mais uma vez, sem ferramentas, e, se quebrar de novo,
+   Texto quebrado (balão sem letra nem número, ou com mais pontuação do que
+   eles; app/legibilidade.py) não sai: a IA é chamada mais uma vez, sem ferramentas, e, se quebrar de novo,
    vai a ponte do rascunho bloqueado.
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
@@ -733,7 +733,7 @@ def montar_lista(texto: str, documentos: Sequence[str]) -> list[str] | None:
     """
     if not documentos:
         return None
-    linhas = texto.split("\n")
+    linhas = _separar_item_colado(texto.split("\n"), documentos)
     itens = _itens_da_lista(linhas, documentos)
     nomes = [_nome_do_documento(d) for d in documentos]
     # A lista toda numa linha só ("Preciso de RG/CPF ou CNH, holerites, ...").
@@ -752,6 +752,23 @@ def montar_lista(texto: str, documentos: Sequence[str]) -> list[str] | None:
     if _SO_INTERJEICAO.fullmatch(" ".join(re.findall(r"[a-z]+", _dobrar(resposta)))):
         resposta = ""
     return [*([resposta] if resposta else []), "\n".join([abertura, *documentos]), FECHAMENTO_DA_LISTA]
+
+
+def _separar_item_colado(linhas: Sequence[str], documentos: Sequence[str]) -> list[str]:
+    """Linha que termina num item, colado em pontuação ("... …RG/CPF ou CNH"), vira duas."""
+    itens = {_dobrar(d) for d in documentos} | {_nome_do_documento(d) for d in documentos}
+    novas: list[str] = []
+    for linha in linhas:
+        corte = next(
+            (
+                i
+                for i in range(1, len(linha))
+                if linha[:i].strip() and not linha[:i].rstrip()[-1].isalnum() and _dobrar(linha[i:]) in itens
+            ),
+            None,
+        )
+        novas.extend([linha] if corte is None else [linha[:corte], linha[corte:]])
+    return novas
 
 
 def _pedaco_de_item(linha: str, documentos: Sequence[str]) -> bool:

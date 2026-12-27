@@ -1484,6 +1484,7 @@ def test_teste_real_da_visita_de_noite(monkeypatch):
 
 CONSULTA_CLT = '{"tipo_renda": "CLT"}'
 QUEBRADO = "RG\u200b\n\n...\n\n... Oops! ... … …"
+OUTROS_QUEBRADOS = ["... Eita! ... … …", "— — sim — —", "?!?! ok ?!?!", "Certo\n\n---", "** ** a ** **", ".,;.,; RG .,;"]
 
 
 @pytest.mark.parametrize("cola", ["\n\n", "\n", ""])
@@ -1528,7 +1529,7 @@ def test_lista_inteira_num_balao_so_para_cada_tipo(argumentos):
     [
         ("Pode juntar sim, até com amigo 😊", "Pode juntar sim, até com amigo 😊"),
         ("Sim, pode mandar os documentos por aqui!", "Sim, pode mandar os documentos por aqui!"),
-        ("Fica na Av. Guido Caloi, 1002.\n\nOops! ...", "Fica na Av. Guido Caloi, 1002."),
+        ("Fica na Av. Guido Caloi, 1002.\n\nah! ... …", "Fica na Av. Guido Caloi, 1002."),
         ("Pode juntar sim.\n\nÉ sem custo.\n\nTá joia!", "Pode juntar sim.\nÉ sem custo.\nTá joia!"),
     ],
 )
@@ -1559,8 +1560,9 @@ def test_trava_de_preco_vale_para_o_texto_antes_da_lista():
     assert respond(["quero on-line"], history=JA_CONVERSANDO, llm=ia).handoff is HandoffReason.BLOCKED_DRAFT
 
 
-def test_texto_quebrado_se_corrige_na_segunda_chamada(capsys):
-    ia = IAFalsa(pede(("1", "consultar_regioes", "{}")), "... Oops! ... … …", "Temos sim em Interlagos!")
+@pytest.mark.parametrize("quebrado", OUTROS_QUEBRADOS)
+def test_texto_quebrado_se_corrige_na_segunda_chamada(quebrado, capsys):
+    ia = IAFalsa(pede(("1", "consultar_regioes", "{}")), quebrado, "Temos sim em Interlagos!")
 
     turno = respond(["tem em Interlagos?"], history=JA_CONVERSANDO, llm=ia)
 
@@ -1570,7 +1572,7 @@ def test_texto_quebrado_se_corrige_na_segunda_chamada(capsys):
     assert (turno.ferramentas, ia.escolhas) == (["consultar_regioes"], ["auto", "auto", "none"])
     assert ia.chamadas[2] == ia.chamadas[1]
     log = capsys.readouterr().out
-    assert "texto quebrado, a IA é chamada mais uma vez" in log and "Oops" not in log
+    assert "texto quebrado, a IA é chamada mais uma vez" in log and quebrado not in log
 
 
 @pytest.mark.parametrize("segunda", ["...", "", pede(("2", "consultar_regioes", "{}"))], ids=["quebrada", "vazia", "so_ferramenta"])
@@ -1593,13 +1595,13 @@ def test_texto_so_com_invisiveis_conta_como_quebrado():
 
 @pytest.mark.parametrize("segunda, antes", [("Temos sim!", ["Temos sim!"]), ("", [])])
 def test_texto_quebrado_junto_da_explicacao(segunda, antes):
-    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao"}'), conteudo="... Oops! ..."), segunda)
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao"}'), conteudo="... ah! ... …"), segunda)
 
     turno = respond(["é o primeiro. tem na Guido?"], history=PERGUNTA_1, llm=ia)
 
     assert turno.baloes == [*antes, *roteiro.explicacao()]
     # O texto quebrado não volta para a IA continuar dele.
-    assert all("Oops" not in (m["content"] or "") for m in ia.chamadas[1])
+    assert all("ah!" not in (m["content"] or "") for m in ia.chamadas[1])
     assert turno.lead == {"contato_anterior": False, "estagio": "primeiro_contato"}
 
 
@@ -1611,7 +1613,7 @@ def test_texto_quebrado_duas_vezes_junto_da_explicacao_passa_a_conversa():
     assert (turno.handoff, turno.rule) == (HandoffReason.BLOCKED_DRAFT, "texto_quebrado")
 
 
-@pytest.mark.parametrize("resposta", ["Perfeito!", "Tá joia 😊", "Hmm... entendi", "Ok", "😊", "11h então!"])
+@pytest.mark.parametrize("resposta", ["Perfeito!", "Tá joia 😊", "Hmm... entendi", "Ok", "Ok...", "😊", "11h então!", "Oops, me confundi! Pode sim."])
 def test_resposta_curta_normal_sai_sem_nova_chamada(resposta):
     ia = IAFalsa(resposta)
 

@@ -9,7 +9,22 @@ from app.prompts import BOAS_VINDAS, pontes
 
 @pytest.mark.parametrize(
     "texto",
-    ["...", "…", "?", "—", "Oi … …", "... Oops! ... … …", "Oops, me confundi", "Certo\n\n...", "Tudo bem?\n..."],
+    [
+        "...",
+        "…",
+        "?",
+        "—",
+        "* * *",
+        ":)",
+        "Oi … …",
+        "... Oops! ... … …",
+        "... Eita! ... … …",
+        "— — sim — —",
+        "?!?! ok ?!?!",
+        "\"\" , , a",
+        "Certo\n\n...",
+        "Perfeito!\n\n— . —\n\nQual horário fica melhor?",
+    ],
 )
 def test_quebrado(texto):
     assert texto_quebrado(texto)
@@ -22,6 +37,12 @@ def test_quebrado(texto):
         "Tá joia 😊",
         "Hmm... entendi",
         "Tá bom....",
+        "Ok...",
+        "Sim!!!",
+        "*Ok*",
+        # Nenhuma palavra é proibida: só a estrutura conta.
+        "Oops, me confundi! Pode sim.",
+        "Guarapiranga: Rua José Rafaeli, 100, Socorro, São Paulo - SP, CEP 04763-280",
         "Então... pode ser... sim",
         "😊",
         "👩\u200d💻",
@@ -44,7 +65,8 @@ def test_textos_fixos_nao_contam_como_quebrados():
     "texto, legivel",
     [
         ("Pode juntar sim 😊", "Pode juntar sim 😊"),
-        ("Oops! ... … Pode juntar sim.", "Pode juntar sim."),
+        ("... … Pode juntar sim. ...", "Pode juntar sim."),
+        ("Oops!", ""),
         ("Fica na Av. Guido Caloi, 1002.", "Fica na Av. Guido Caloi, 1002."),
         ("Pode juntar com amigo", "Pode juntar com amigo"),
         ("Os documentos que você", ""),

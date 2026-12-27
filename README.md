@@ -68,7 +68,7 @@ Service hours: 06:00 to 21:00 (São Paulo). Outside that window the agent only s
 | Client asks about price a third time (or a second time while refusing both the analysis and the visit), gets irritated, or no visit time or place fits (the LLM calls `passar_para_corretora`) | A bridge message for that reason | An alert, right away, with the preferred time or region if none fit |
 | Client asks about price, down payment or installments (step 1) | The agent answers: the amount depends on what Caixa approves for their profile, so the first step is a credit analysis or a visit | Nothing: step 1 is the agent's job, not a hand-off |
 | The LLM drafts a reply that breaks a hard lock: a final price, discount or payment term with a number; a promise of credit approval or of what Caixa releases; a construction delivery date; anything that sets a contractual expectation, such as offering the price table | The draft is never sent; the bridge message goes instead | An alert, right away |
-| The LLM returns broken text (stray ellipses, "Oops", a message with no letters) | The text is never sent. The LLM is called once more; if it breaks again, the bridge message goes instead | An alert if it breaks twice |
+| The LLM returns broken text (a message with no letters or numbers, or with more punctuation than them) | The text is never sent. The LLM is called once more; if it breaks again, the bridge message goes instead | An alert if it breaks twice |
 
 Only the hard locks from the broker's behaviour guidelines (document 04) block a reply. Words such as "valor", "preço" or "parcela" never block on their own: the agent needs them for step 1 ([ADR 0003](docs/adr/0003-agent-boundary-no-prices-or-credit.md)).
 

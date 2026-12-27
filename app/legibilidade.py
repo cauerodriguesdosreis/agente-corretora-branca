@@ -1,20 +1,18 @@
-"""Texto quebrado da IA: reticências soltas, "Oops", balão sem nada escrito.
+"""Texto quebrado da IA, visto só pela estrutura: pontuação solta no lugar de palavras.
 
-O modelo às vezes se perde e devolve "RG", "...", "... Oops! ... … …", e o
-check_outbound não vê nada de errado: não há preço nem promessa ali. Aqui só
-se olha a forma do texto, nunca o assunto.
+O modelo às vezes se perde e devolve "RG", "...", "... Eita! ... … …", e o
+check_outbound não vê nada de errado: não há preço nem promessa ali. Nenhuma
+palavra é procurada aqui: o que conta é o balão ter mais pontuação do que
+letras e números, ou nenhuma letra.
 """
 
 import re
 import unicodedata
 
 _LINHA_EM_BRANCO = re.compile(r"\n\s*\n")
-# Dois grupos seguidos ("... …") ou pontos demais. "Hmm... entendi" tem um só.
-_RETICENCIAS_REPETIDAS = re.compile(r"(?:\.{3,}|…)\s*(?:\.{3,}|…)")
-_LINHA_SO_DE_PONTOS = re.compile(r"^[ \t]*(?:\.+|…)[ \t]*$", re.MULTILINE)
-_OOPS = re.compile(r"\bo{2,}ps\b", re.IGNORECASE)
-# Frase com a pontuação e o emoji do fim.
-_FRASE = re.compile(r"[^.!?…]+[.!?…]*[^\w\s.!?…]*\s*|[.!?…]+\s*")
+# "Ok..." e "Sim!!!" são uma palavra e um sinal, não um sinal a cada caractere.
+_PONTUACAO_DA_PALAVRA = re.compile(r"(?<=\w)[.!?]+")
+_PONTOS_SOLTOS = re.compile(r"(?<!\S)[.…]+(?!\S)")
 # Terminar numa destas é frase cortada no meio.
 _PALAVRA_DE_LIGACAO = frozenset(
     "a o as os e ou de do da dos das em no na nos nas um uma com para pra por que se seu sua voce".split()
@@ -23,33 +21,47 @@ _PALAVRA_DE_LIGACAO = frozenset(
 
 def texto_quebrado(texto: str) -> bool:
     """Algum balão do texto não dá para mandar ao lead. Texto vazio não conta."""
-    if _RETICENCIAS_REPETIDAS.search(texto) or _LINHA_SO_DE_PONTOS.search(texto) or _OOPS.search(texto):
-        return True
-    return any(not _tem_conteudo(balao) for balao in _LINHA_EM_BRANCO.split(texto) if balao.strip())
+    return any(_balao_quebrado(balao) for balao in _LINHA_EM_BRANCO.split(texto) if balao.strip())
+
+
+def _balao_quebrado(balao: str) -> bool:
+    # NFKC: "…" vira "...", e os dois contam igual.
+    balao = _PONTUACAO_DA_PALAVRA.sub(".", unicodedata.normalize("NFKC", balao))
+    escritos = sum(c.isalnum() for c in balao)
+    if not escritos:
+        # Sem nada escrito, só emoji é resposta.
+        return not any(_e_emoji(c) for c in balao)
+    return sum(_e_pontuacao(c) for c in balao) > escritos
+
+
+def _e_pontuacao(c: str) -> bool:
+    return unicodedata.category(c)[0] == "P" or (c.isascii() and unicodedata.category(c)[0] == "S")
+
+
+def _e_emoji(c: str) -> bool:
+    return ord(c) > 0x2000 and unicodedata.category(c) == "So"
 
 
 def trecho_legivel(texto: str) -> str:
-    """O texto sem os pedaços quebrados e sem as linhas que não são frase inteira."""
+    """Só as linhas do texto que são frase inteira, sem as reticências soltas."""
     linhas = []
     for linha in texto.split("\n"):
-        if texto_quebrado(linha):
-            linha = "".join(f for f in _FRASE.findall(linha) if not texto_quebrado(f)).strip()
-        if _frase_inteira(linha):
-            linhas.append(linha.strip())
+        if linha.strip() and not texto_quebrado(linha):
+            linha = " ".join(_PONTOS_SOLTOS.sub(" ", linha).split())
+            if _frase_inteira(linha):
+                linhas.append(linha)
     return "\n".join(linhas)
 
 
-def _tem_conteudo(balao: str) -> bool:
-    """Tem letra, número ou, sozinho, emoji ("😊" é resposta; "?" e "—" não)."""
-    return any(c.isalnum() or (ord(c) > 0x2000 and unicodedata.category(c) == "So") for c in balao)
+def termina_frase(linha: str) -> bool:
+    """A linha acaba em pontuação de fim de frase ou emoji."""
+    fim = linha.rstrip()[-1:]
+    return bool(fim) and (fim in ".!?:" or unicodedata.category(fim) in ("So", "Sk", "Mn"))
 
 
 def _frase_inteira(linha: str) -> bool:
-    """Termina em pontuação ou emoji; sem isso, só com três palavras e sem parar numa de ligação."""
-    linha = linha.strip()
+    """Duas palavras ou mais, com fim de frase; sem ele, três e sem parar numa de ligação."""
     palavras = re.findall(r"\w+", unicodedata.normalize("NFKD", linha).encode("ascii", "ignore").decode().lower())
-    if not palavras:
-        return False
-    if linha[-1] in ".!?:" or unicodedata.category(linha[-1]) in ("So", "Sk", "Mn"):
-        return True
+    if termina_frase(linha):
+        return len(palavras) >= 2
     return len(palavras) >= 3 and palavras[-1] not in _PALAVRA_DE_LIGACAO

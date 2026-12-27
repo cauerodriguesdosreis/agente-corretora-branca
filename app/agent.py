@@ -29,10 +29,9 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    (uma vez por turno), e junto com texto pronto nem gasta chamada nova.
    O que ela não registrar e o lead disse com todas as letras ("só no meu
    nome", "sou registrada") o código completa (app/ficha.py).
-   Se a IA consultou os documentos e mandou a lista pela metade, o código
-   troca a lista pela da ferramenta (completar_lista), sem nova chamada.
-   Lista sem frase de abertura ganha ABERTURA_DA_LISTA (abrir_lista), e o
-   que vem depois dela sai: termina em FECHAMENTO_DA_LISTA (fechar_lista).
+   Se a IA consultou os documentos e mandou a lista, quem monta a mensagem
+   é o código (montar_lista): o texto legível dela antes, a abertura com a
+   lista inteira da ferramenta e o fechamento.
    Antes de tudo isso, o parêntese explicativo sai (tirar_parenteses).
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
@@ -51,6 +50,7 @@ from app import ferramentas, metricas, roteiro
 from app import llm as llm_modulo
 from app.ficha import dados_inequivocos
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
+from app.legibilidade import trecho_legivel
 from app.privacidade import remover_cpf
 from app.prompts import BOAS_VINDAS, CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
 from app.visita import pede_visita, so_pede_visita
@@ -89,6 +89,15 @@ CONSULTAR_DOCUMENTOS = "consultar_documentos"
 PASSAR_PARA_CORRETORA = "passar_para_corretora"
 # Abertura do exemplo do sistema.md, para a lista não chegar ao lead sem contexto.
 ABERTURA_DA_LISTA = "Maravilha! Vou te passar o que é necessário:"
+# Abertura que a IA já escreveu, na última frase antes da lista. "Pode mandar os
+# documentos por aqui sim!" responde ao lead e não abre a lista.
+_ABERTURA_DA_IA = re.compile(
+    r":\W*$|\b(segue|seguem|vou te (passar|mandar|enviar)|te passo|aqui (esta|estao|vai|vao) (a|os)|"
+    r"(voce )?(vai |vou )?precisar? (de|desses|destes))\b[^.!?]*[.!?]?\W*$"
+)
+_SO_INTERJEICAO = re.compile(
+    r"((maravilha|perfeito|otimo|otima|certo|claro|beleza|combinado|show|legal|ta joia|ta bom|que bom|sim|ok|pode sim)( |$))*"
+)
 # Única pergunta depois da lista: a IA emendava a pergunta 5 depois dela.
 FECHAMENTO_DA_LISTA = "Consegue me mandar por aqui mesmo?"
 # Resposta a quem só pede a visita (atalho_da_visita): a do exemplo do sistema.md.
@@ -234,18 +243,18 @@ def _responder(
         # Só o fato: o trecho tirado é texto da IA sobre o lead.
         print("Resposta: parêntese explicativo tirado")
         rascunho = sem_parenteses
-    completo = completar_lista(rascunho, conversa.documentos)
-    if completo != rascunho:
+    baloes = montar_lista(rascunho, conversa.documentos)
+    if baloes is not None:
         # Só o fato: a lista pode ter dado do lead (estado civil).
-        print("Documentos: lista incompleta da IA trocada pela da ferramenta")
-        rascunho = completo
-    rascunho = fechar_lista(abrir_lista(rascunho, conversa.documentos), conversa.documentos)
+        print("Documentos: mensagem da lista montada pelo código")
+        rascunho = "\n\n".join(baloes)
 
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
         return _passagem(HandoffReason.BLOCKED_DRAFT, history or (), rule=verificacao.rule, **extras)
 
-    baloes = separar_baloes(rascunho)
+    if baloes is None:
+        baloes = separar_baloes(rascunho)
     return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
 
 
@@ -653,62 +662,51 @@ def _itens_da_lista(linhas: Sequence[str], documentos: Sequence[str]) -> dict[in
     nomes = sorted({_nome_do_documento(d) for d in documentos} - {""}, key=len, reverse=True)
     achados: dict[int, str] = {}
     for indice, linha in enumerate(linhas):
-        dobrada = _dobrar(linha)
+        # Reticências coladas no item ("…RG/CPF ou CNH") não o escondem.
+        dobrada = _dobrar(linha).lstrip(". ")
         nome = next((n for n in nomes if dobrada.startswith(n)), None)
         if nome is not None:
             achados[indice] = nome
     return achados
 
 
-def abrir_lista(texto: str, documentos: Sequence[str]) -> str:
-    """Põe ABERTURA_DA_LISTA na linha de cima, no mesmo balão, se a resposta começa pela lista.
+def montar_lista(texto: str, documentos: Sequence[str]) -> list[str] | None:
+    """Os balões da resposta com a lista de documentos; None se a IA não mandou a lista.
 
-    A IA às vezes mandava a lista direto em "RG/CPF ou CNH". Com texto antes
-    da lista, nada muda.
+    A IA mandava a lista pela metade, sem abertura, com outra pergunta depois
+    ou no meio de texto quebrado. Dela só se aproveita o que veio antes da
+    lista e é frase inteira (a resposta a uma pergunta do lead). A abertura
+    dela vale, se houver; senão, entra ABERTURA_DA_LISTA. A lista é sempre a da
+    ferramenta, inteira e no balão da abertura. São no máximo três balões, por
+    isso não passa por separar_baloes, que juntaria a lista com outro texto.
     """
+    if not documentos:
+        return None
     linhas = texto.split("\n")
-    primeira = next((i for i, linha in enumerate(linhas) if linha.strip()), None)
-    if primeira is None or primeira not in _itens_da_lista(linhas, documentos):
-        return texto
-    return "\n".join([*linhas[:primeira], ABERTURA_DA_LISTA, *linhas[primeira:]])
+    itens = _itens_da_lista(linhas, documentos)
+    nomes = [_nome_do_documento(d) for d in documentos]
+    # A lista toda numa linha só ("Preciso de RG/CPF ou CNH, holerites, ...").
+    itens_na_linha = (i for i, l in enumerate(linhas) if sum(n in _dobrar(l) for n in nomes) >= 3)
+    inicio = min([*itens, *itens_na_linha], default=len(linhas))
+    antes = trecho_legivel("\n".join(linhas[:inicio])).split("\n")
+    legivel = [linha for linha in antes if linha and not _pedaco_de_item(linha, documentos)] or [""]
+    if inicio == len(linhas) and (legivel != [""] or not any(_pedaco_de_item(l, documentos) for l in linhas)):
+        # Sem lista: a IA perguntou antes. Só pedaços ("RG") é lista que se perdeu.
+        return None
+    abertura = ABERTURA_DA_LISTA
+    if _ABERTURA_DA_IA.search(_dobrar(legivel[-1])):
+        abertura = legivel.pop()
+    # "Maravilha!" sozinho antes da abertura seria uma segunda abertura.
+    resposta = "\n".join(legivel)
+    if _SO_INTERJEICAO.fullmatch(" ".join(re.findall(r"[a-z]+", _dobrar(resposta)))):
+        resposta = ""
+    return [*([resposta] if resposta else []), "\n".join([abertura, *documentos]), FECHAMENTO_DA_LISTA]
 
 
-def fechar_lista(texto: str, documentos: Sequence[str]) -> str:
-    """Corta o que vem depois da última linha da lista e fecha com FECHAMENTO_DA_LISTA.
-
-    O sistema.md pede uma pergunta só, no fim, mas a IA emendava "análise
-    on-line ou visita?" depois do fechamento. O fechamento vai num balão
-    próprio, como no exemplo. Sem lista na resposta, nada muda.
-    """
-    linhas = texto.split("\n")
-    achados = _itens_da_lista(linhas, documentos)
-    if not achados:
-        return texto
-    lista = "\n".join(linhas[: max(achados) + 1]).rstrip()
-    return f"{lista}\n\n{FECHAMENTO_DA_LISTA}"
-
-
-def completar_lista(texto: str, documentos: Sequence[str]) -> str:
-    """Troca a lista de documentos da IA pela da ferramenta, se faltou algum item.
-
-    A IA às vezes deixa de fora as certidões, que valem para todo comprador.
-    Item da lista como em _itens_da_lista. Com algum item faltando, essas linhas
-    saem e a lista inteira entra no lugar da primeira, um documento por linha,
-    como no exemplo do sistema.md. Sem nenhum item na resposta, nada muda: a
-    IA consultou, mas resolveu perguntar antes (ex.: a pergunta 5 do CLT).
-    """
-    linhas = texto.split("\n")
-    achados = _itens_da_lista(linhas, documentos)
-    if not achados or set(achados.values()) == {_nome_do_documento(d) for d in documentos}:
-        return texto
-    primeira = min(achados)
-    novas: list[str] = []
-    for indice, linha in enumerate(linhas):
-        if indice == primeira:
-            novas.extend(documentos)
-        elif indice not in achados:
-            novas.append(linha)
-    return "\n".join(novas)
+def _pedaco_de_item(linha: str, documentos: Sequence[str]) -> bool:
+    """A linha é um trecho de um documento da lista ("RG", "Carteira de")."""
+    trecho = _dobrar(linha).strip(" .,:;-")
+    return bool(trecho) and any(re.search(rf"\b{re.escape(trecho)}\b", _dobrar(d)) for d in documentos)
 
 
 def _mensagem_assistant(conteudo: str | None, chamadas: Sequence[Any]) -> dict[str, Any]:

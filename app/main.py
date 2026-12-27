@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from app.webhook import router as webhook_router, segredo_do_webhook
@@ -6,7 +7,7 @@ from app.repositorio import url_do_banco
 from app.elegibilidade import ler_configuracao
 from app.prompts import pontes, prompt_do_sistema, roteiro
 from app.roteiro import nomes_proprios
-from app import alerta, fonte_dados, llm, metricas, planilhas, ycloud
+from app import alerta, fonte_dados, llm, metricas, planilhas, retomada, ycloud
 
 
 @asynccontextmanager
@@ -45,7 +46,13 @@ async def lifespan(app: FastAPI):
     # Número errado derruba, e em produção a falta também: a corretora acharia
     # que está recebendo os alertas e não estaria. Em teste, só o aviso no log.
     alerta.conferir_na_subida()
-    yield
+    # Termina as respostas que um processo morto deixou pela metade (ADR 0009).
+    vigia = asyncio.create_task(retomada.vigiar())
+    try:
+        yield
+    finally:
+        vigia.cancel()
+        await asyncio.gather(vigia, return_exceptions=True)
 
 app = FastAPI(title="Agente Branca Corretora", lifespan=lifespan)
 

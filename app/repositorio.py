@@ -299,12 +299,15 @@ def conversas_sem_resposta(conexao: psycopg.Connection) -> list[Pendente]:
         """
         WITH resposta AS (
             SELECT c.telefone,
-                   COALESCE(max(m.id) FILTER (
+                   -- O balão de uma resposta gravada responde até a mensagem
+                   -- que a originou, mesmo que saia depois de outra do lead.
+                   COALESCE(max(COALESCE(d.origem_id, m.id)) FILTER (
                        WHERE m.autor <> 'lead'
                          AND NOT (m.autor = 'agente' AND m.texto = %(boas_vindas)s)
                    ), 0) AS ultima
             FROM conversas AS c
             LEFT JOIN mensagens AS m ON m.telefone = c.telefone AND m.tipo <> %(reacao)s
+            LEFT JOIN respostas AS d ON d.id = m.resposta_id
             WHERE c.estado = 'agente'
             GROUP BY c.telefone
         )
@@ -348,6 +351,8 @@ class Registro:
     tipo: str
     texto: str | None
     wamid: str | None = None
+    # Balão do agente: wamid da mensagem do lead que ele responde (tabela respostas).
+    origem: str | None = None
 
 
 @dataclass(frozen=True)
@@ -381,9 +386,10 @@ def situacao(conexao: psycopg.Connection, telefone: str) -> Situacao:
             (SELECT agente_ligado FROM controle_agente WHERE id = 1),
             EXISTS (
                 SELECT 1 FROM mensagens AS r
+                LEFT JOIN respostas AS d ON d.id = r.resposta_id
                 WHERE r.telefone = %(telefone)s AND r.autor <> 'lead' AND r.tipo <> %(reacao)s
                   AND NOT (r.autor = 'agente' AND r.texto = %(boas_vindas)s)
-                  AND r.id > COALESCE((
+                  AND COALESCE(d.origem_id, r.id) >= COALESCE((
                       SELECT max(id) FROM mensagens
                       WHERE telefone = %(telefone)s AND autor = 'lead' AND tipo <> %(reacao)s
                   ), 0)
@@ -403,11 +409,13 @@ def ultimas_mensagens(conexao: psycopg.Connection, telefone: str, limite: int) -
     """As últimas `limite` mensagens da conversa, da mais antiga para a mais nova (sem reações)."""
     linhas = conexao.execute(
         """
-        SELECT autor, tipo, texto, wamid FROM (
-            SELECT id, autor, tipo, texto, wamid FROM mensagens
+        SELECT r.autor, r.tipo, r.texto, r.wamid, o.wamid FROM (
+            SELECT id, autor, tipo, texto, wamid, resposta_id FROM mensagens
             WHERE telefone = %s AND tipo <> %s ORDER BY id DESC LIMIT %s
-        ) AS recentes
-        ORDER BY id
+        ) AS r
+        LEFT JOIN respostas AS d ON d.id = r.resposta_id
+        LEFT JOIN mensagens AS o ON o.id = d.origem_id
+        ORDER BY r.id
         """,
         (telefone, TIPO_REACAO, limite),
     ).fetchall()
@@ -494,13 +502,20 @@ def atualizar_lead(
     return list(valores)
 
 
-def registrar_turno(conexao: psycopg.Connection, telefone: str, consumo, resultado: str, custo: float | None) -> None:
+def registrar_turno(
+    conexao: psycopg.Connection,
+    telefone: str,
+    consumo,
+    resultado: str,
+    custo: float | None,
+    mensagem_wamid: str | None = None,
+) -> None:
     """Grava a linha do turno (app/metricas.py): só números, nomes de ferramentas e o resultado."""
     conexao.execute(
         """
         INSERT INTO turnos (telefone, modelo, chamadas_ia, tokens_entrada, tokens_saida,
-                            latencia_ms, ferramentas, resultado, custo_estimado)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            latencia_ms, ferramentas, resultado, custo_estimado, mensagem_wamid)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             telefone,
@@ -512,6 +527,7 @@ def registrar_turno(conexao: psycopg.Connection, telefone: str, consumo, resulta
             list(consumo.ferramentas),
             resultado,
             custo,
+            mensagem_wamid,
         ),
     )
 
@@ -530,20 +546,36 @@ def contato_anterior_do_lead(conexao: psycopg.Connection, telefone: str) -> tupl
     return (linha[0], linha[1]) if linha else (None, None)
 
 
-def registrar_envio(conexao: psycopg.Connection, telefone: str, wamid: str, texto: str) -> None:
+def registrar_envio(
+    conexao: psycopg.Connection,
+    telefone: str,
+    wamid: str,
+    texto: str,
+    resposta_id: int | None = None,
+    posicao: int = 0,
+) -> None:
     """Grava um balão que o agente enviou, com o wamid que a YCloud devolveu.
 
     Com o wamid gravado, um eco ou reenvio dessa mesma mensagem cai no ON
     CONFLICT e não muda o estado da conversa.
+
+    resposta_id e posicao: marca o balão como enviado na resposta, na mesma
+    transação, para a retomada nunca ver um sem o outro.
     """
-    conexao.execute(
-        """
-        INSERT INTO mensagens (wamid, telefone, autor, tipo, texto)
-        VALUES (%s, %s, 'agente', 'text', %s)
-        ON CONFLICT (wamid) DO NOTHING
-        """,
-        (wamid, telefone, texto),
-    )
+    with conexao.transaction():
+        conexao.execute(
+            """
+            INSERT INTO mensagens (wamid, telefone, autor, tipo, texto, resposta_id)
+            VALUES (%s, %s, 'agente', 'text', %s, %s)
+            ON CONFLICT (wamid) DO NOTHING
+            """,
+            (wamid, telefone, texto, resposta_id),
+        )
+        if resposta_id is not None:
+            conexao.execute(
+                "UPDATE respostas SET enviados = GREATEST(enviados, %s), atualizada_em = now() WHERE id = %s",
+                (posicao + 1, resposta_id),
+            )
 
 
 def agente_enviou_desde(
@@ -559,3 +591,246 @@ def agente_enviou_desde(
         (telefone, texto, desde),
     ).fetchone()
     return linha is not None
+
+
+# --- respostas gravadas antes do envio (ADR 0009) ----------------------------
+
+RESPOSTA = "resposta"
+ABERTURA = "abertura"
+PASSAGEM = "passagem"
+BOAS_VINDAS_DA_NOITE = "boas_vindas"
+
+CONCLUIDA = "concluida"
+CANCELADA = "cancelada"
+
+
+@dataclass(frozen=True)
+class Resposta:
+    """Resposta aberta: o que falta mandar é baloes[enviados:]."""
+
+    id: int
+    telefone: str
+    tipo: str
+    baloes: tuple[str, ...]
+    enviados: int = 0
+    motivo: str | None = None
+    detalhe: dict | None = None
+    alerta_enviado: bool = False
+    # Quantas vezes foi reservada. Só quem tem o número atual manda ou fecha.
+    retomadas: int = 0
+
+
+@dataclass(frozen=True)
+class RespostaParada:
+    """Resposta aberta sem progresso, com o que as travas da retomada olham."""
+
+    resposta: Resposta
+    estado: str
+    agente_ligado: bool
+    # O lead escreveu depois da mensagem que originou a resposta.
+    mensagem_mais_nova: bool
+    # Última mensagem do lead: dela contam as 23 h da janela do WhatsApp.
+    ultima_do_lead_em: datetime
+    # A corretora escreveu pelo app depois da mensagem de origem.
+    corretora_falou: bool
+
+
+@dataclass(frozen=True)
+class SemProcessamento:
+    """Última mensagem do lead que nenhum processo chegou a responder."""
+
+    wamid: str
+    telefone: str
+    recebida_em: datetime
+    gravada_em: datetime
+
+
+_COLUNAS_DA_RESPOSTA = (
+    "d.id, d.telefone, d.tipo, d.baloes, d.enviados, d.motivo, d.detalhe, d.alerta_enviado, d.retomadas"
+)
+
+
+def _resposta(linha) -> Resposta:
+    id_, telefone, tipo, baloes, *resto = linha
+    return Resposta(id_, telefone, tipo, tuple(baloes), *resto)
+
+
+def abrir_resposta(
+    conexao: psycopg.Connection,
+    telefone: str,
+    origem_wamid: str,
+    tipo: str,
+    baloes: list[str],
+    motivo: str | None = None,
+    detalhe: dict | None = None,
+) -> Resposta | None:
+    """Grava a resposta inteira antes do primeiro balão; None se não é para mandar.
+
+    None: outro processo já respondeu a esta mensagem ou, na passagem, a
+    corretora já tinha assumido. Na passagem, a conversa muda de mãos na mesma
+    transação: morrer entre uma coisa e outra deixaria o lead sem ponte e a
+    corretora sem alerta.
+    """
+    with conexao.transaction() as transacao:
+        linha = conexao.execute(
+            """
+            INSERT INTO respostas (telefone, origem_id, tipo, baloes, motivo, detalhe)
+            SELECT %s, id, %s, %s, %s, %s FROM mensagens WHERE wamid = %s
+            ON CONFLICT DO NOTHING
+            RETURNING id
+            """,
+            (telefone, tipo, list(baloes), motivo, Jsonb(detalhe) if detalhe is not None else None, origem_wamid),
+        ).fetchone()
+        if linha is None:
+            return None
+        if tipo == PASSAGEM and not passar_para_corretora(conexao, telefone, motivo, detalhe):
+            raise psycopg.Rollback(transacao)
+        return Resposta(linha[0], telefone, tipo, tuple(baloes), motivo=motivo, detalhe=detalhe)
+    return None
+
+
+def renovar_resposta(conexao: psycopg.Connection, resposta_id: int, retomadas: int) -> bool | None:
+    """Antes de cada balão: marca progresso e diz se o agente está ligado.
+
+    None quando a resposta não é mais deste processo (outro a reservou ou ela
+    já foi fechada): aí ele não manda mais nada.
+    """
+    linha = conexao.execute(
+        """
+        UPDATE respostas SET atualizada_em = now()
+        WHERE id = %s AND retomadas = %s AND situacao = 'aberta'
+        RETURNING COALESCE((SELECT agente_ligado FROM controle_agente WHERE id = 1), false)
+        """,
+        (resposta_id, retomadas),
+    ).fetchone()
+    return linha[0] if linha else None
+
+
+def marcar_alerta(conexao: psycopg.Connection, resposta_id: int) -> None:
+    conexao.execute(
+        "UPDATE respostas SET alerta_enviado = true, atualizada_em = now() WHERE id = %s", (resposta_id,)
+    )
+
+
+def fechar_resposta(conexao: psycopg.Connection, resposta_id: int, retomadas: int, situacao_final: str) -> bool:
+    cursor = conexao.execute(
+        """
+        UPDATE respostas SET situacao = %s, atualizada_em = now()
+        WHERE id = %s AND retomadas = %s AND situacao = 'aberta'
+        """,
+        (situacao_final, resposta_id, retomadas),
+    )
+    return cursor.rowcount > 0
+
+
+def reservar_resposta(conexao: psycopg.Connection, resposta_id: int, retomadas: int, segundos: int) -> bool:
+    """Reserva atômica: de dois processos ao mesmo tempo, só um recebe True.
+
+    O UPDATE do segundo espera o do primeiro, vê retomadas já trocado e não
+    muda nada. Quem reserva passa a usar retomadas + 1.
+    """
+    cursor = conexao.execute(
+        """
+        UPDATE respostas SET retomadas = retomadas + 1, atualizada_em = now()
+        WHERE id = %s AND retomadas = %s AND situacao = 'aberta'
+          AND atualizada_em < now() - make_interval(secs => %s)
+        """,
+        (resposta_id, retomadas, segundos),
+    )
+    return cursor.rowcount > 0
+
+
+def respostas_paradas(conexao: psycopg.Connection, segundos: int) -> list[RespostaParada]:
+    """Respostas abertas sem progresso há mais de `segundos`, as mais antigas primeiro."""
+    linhas = conexao.execute(
+        f"""
+        SELECT {_COLUNAS_DA_RESPOSTA},
+               c.estado,
+               COALESCE((SELECT agente_ligado FROM controle_agente WHERE id = 1), false),
+               u.id > d.origem_id,
+               u.recebida_em,
+               EXISTS (
+                   SELECT 1 FROM mensagens AS e
+                   WHERE e.telefone = d.telefone AND e.autor = 'corretora' AND e.id > d.origem_id
+               )
+        FROM respostas AS d
+        JOIN conversas AS c ON c.telefone = d.telefone
+        CROSS JOIN LATERAL (
+            SELECT m.id, m.recebida_em FROM mensagens AS m
+            WHERE m.telefone = d.telefone AND m.autor = 'lead' AND m.tipo <> %s
+            ORDER BY m.id DESC LIMIT 1
+        ) AS u
+        WHERE d.situacao = 'aberta' AND d.atualizada_em < now() - make_interval(secs => %s)
+        ORDER BY d.id
+        """,
+        (TIPO_REACAO, segundos),
+    ).fetchall()
+    return [RespostaParada(_resposta(linha[:9]), *linha[9:]) for linha in linhas]
+
+
+def abertura_aberta(conexao: psycopg.Connection, telefone: str, wamid: str) -> tuple[Resposta, float] | None:
+    """Abertura ainda não fechada que responde a outra mensagem que não `wamid`, e há quantos segundos parou."""
+    linha = conexao.execute(
+        f"""
+        SELECT {_COLUNAS_DA_RESPOSTA}, EXTRACT(EPOCH FROM now() - d.atualizada_em)::float
+        FROM respostas AS d
+        JOIN mensagens AS o ON o.id = d.origem_id
+        WHERE d.telefone = %s AND d.tipo = 'abertura' AND d.situacao = 'aberta' AND o.wamid <> %s
+        ORDER BY d.id DESC LIMIT 1
+        """,
+        (telefone, wamid),
+    ).fetchone()
+    return (_resposta(linha[:9]), linha[9]) if linha else None
+
+
+def mensagens_sem_processamento(conexao: psycopg.Connection, minutos: int, horas: int) -> list[SemProcessamento]:
+    """Última mensagem do lead que ficou sem resposta e sem rastro de que alguém tentou.
+
+    Rastro: turno registrado (falha do provedor também registra) ou resposta
+    gravada, de qualquer tipo. Turno sem mensagem_wamid é de antes da coluna:
+    vale se veio depois da mensagem. Ficam de fora as reprocessadas e as
+    gravadas antes de o agente ser ligado, que são do LIGAR AGENTE.
+    """
+    linhas = conexao.execute(
+        """
+        SELECT u.wamid, u.telefone, u.recebida_em, u.gravada_em
+        FROM conversas AS c
+        JOIN controle_agente AS k ON k.id = 1 AND k.agente_ligado
+        CROSS JOIN LATERAL (
+            SELECT m.* FROM mensagens AS m
+            WHERE m.telefone = c.telefone AND m.autor = 'lead' AND m.tipo <> %(reacao)s
+            ORDER BY m.id DESC LIMIT 1
+        ) AS u
+        WHERE c.estado = 'agente'
+          AND u.reprocessada_em IS NULL
+          AND u.gravada_em < now() - make_interval(mins => %(minutos)s)
+          AND u.gravada_em > k.atualizado_em
+          AND u.recebida_em > now() - make_interval(hours => %(horas)s)
+          AND NOT EXISTS (
+              SELECT 1 FROM turnos AS t
+              WHERE t.telefone = u.telefone
+                AND (t.mensagem_wamid = u.wamid
+                     OR (t.mensagem_wamid IS NULL AND t.criado_em >= u.recebida_em))
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM respostas AS d WHERE d.origem_id = u.id AND d.situacao <> 'cancelada'
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM mensagens AS r
+              LEFT JOIN respostas AS d ON d.id = r.resposta_id
+              WHERE r.telefone = u.telefone AND r.autor <> 'lead' AND r.tipo <> %(reacao)s
+                AND COALESCE(d.origem_id, r.id) >= u.id
+          )
+        ORDER BY u.id
+        """,
+        {"reacao": TIPO_REACAO, "minutos": minutos, "horas": horas},
+    ).fetchall()
+    return [SemProcessamento(*linha) for linha in linhas]
+
+
+def reservar_mensagem(conexao: psycopg.Connection, wamid: str) -> bool:
+    """Marca a mensagem como reprocessada; True só para o primeiro, e uma vez na vida dela."""
+    cursor = conexao.execute(
+        "UPDATE mensagens SET reprocessada_em = now() WHERE wamid = %s AND reprocessada_em IS NULL", (wamid,)
+    )
+    return cursor.rowcount > 0

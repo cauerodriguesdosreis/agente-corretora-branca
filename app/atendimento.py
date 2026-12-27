@@ -4,6 +4,9 @@ O webhook responde 200 na hora e agenda processar() depois de gravar a
 mensagem do lead. Aqui ficam a espera para juntar mensagens seguidas, o
 horário de atendimento, a passagem para a corretora e o envio.
 
+Toda resposta é gravada inteira antes do primeiro balão (tabela respostas,
+ADR 0009): se o processo morrer no meio, app/retomada.py manda o que falta.
+
 Tudo que é externo (banco, IA, envio e relógio) pode ser trocado nos testes:
 o banco por repositorio.executar, a IA, o envio e o alerta pelos parâmetros
 llm, enviar e alertar, e o relógio pelo parâmetro agora.
@@ -23,7 +26,7 @@ from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, SERVICE_END, HandoffReason, within_service_hours
 from app.llm import ClienteLLM, LimiteDoProvedor, ler_limite_historico
 from app.prompts import BOAS_VINDAS
-from app.repositorio import Registro
+from app.repositorio import Registro, Resposta
 
 # O lead costuma mandar várias mensagens seguidas ("Oi" / "vi o anúncio" /
 # "quanto custa?"). Esperar um pouco deixa o agente responder tudo de uma vez,
@@ -41,12 +44,26 @@ DESCULPA = "Desculpa a demora pra te responder! 😊"
 # estourariam o limite de requisições por minuto do provedor da IA.
 ESPACO_RETOMADA_SEGUNDOS = 10
 
+# Resposta aberta sem progresso há mais que isto ficou órfã: um balão leva no
+# máximo 15 s de envio e 10 s de conexão com o banco.
+PARADA_SEGUNDOS = 60
+# Reservas de uma mesma resposta. Envio que falha sempre não pode tentar para sempre.
+MAX_RETOMADAS = 3
+# O lead escreveu com a abertura ainda aberta: de quanto em quanto tempo olhar
+# se ela terminou, e até quando (a parada vira órfã aos 60 s).
+OLHAR_ABERTURA_SEGUNDOS = 2
+MAX_ESPERA_DA_ABERTURA_SEGUNDOS = 120
+
+# Mensagens que este processo está atendendo agora: a IA pode levar minutos, e
+# a retomada não deve tomar por morto quem só está demorando.
+em_andamento: set[str] = set()
+
 # Status do lead na passagem (decidido aqui, nunca pela IA): nome sujo não
 # consegue crédito agora, então fica em nutrição até limpar o nome; o resto
 # está pronto para a corretora.
 ESCALADO = "escalado"
 NUTRICAO = "nutricao"
-MOTIVOS_DE_NUTRICAO = {HandoffReason.NAME_RESTRICTION: "restricao_nome"}
+MOTIVOS_DE_NUTRICAO = {HandoffReason.NAME_RESTRICTION.value: "restricao_nome"}
 
 Enviar = Callable[[str, str], Awaitable[str]]
 Alertar = Callable[[str, str, dict | None], Awaitable[None]]
@@ -76,6 +93,7 @@ async def processar(
     # desistência antes disso não é turno e não vai para as métricas.
     consumo: metricas.Consumo | None = None
     resultado = metricas.ERRO
+    em_andamento.add(mensagem.wamid)
     try:
         await asyncio.sleep(ESPERA_SEGUNDOS if espera is None else espera)
 
@@ -84,7 +102,12 @@ async def processar(
 
         momento = (agora or _agora)()
         if not within_service_hours(momento):
-            await _boas_vindas(telefone, momento, enviar, numero)
+            await _boas_vindas(mensagem, momento, enviar, numero)
+            return
+
+        # Abertura que ainda não terminou: o resto dela vai antes desta
+        # resposta. A espera pode ser longa, então confere a vez de novo.
+        if await _terminar_abertura(mensagem, enviar, numero) and not await _ainda_e_a_vez(mensagem, numero, retomada):
             return
 
         limite = ler_limite_historico()
@@ -98,7 +121,8 @@ async def processar(
         historico_completo, _ = separar_novas(registros, mensagem.wamid, MAX_MENSAGENS_DA_CONVERSA)
 
         # O nome do perfil só serve à abertura: fora dela, nem vai ao banco.
-        perfil = await _perfil(telefone, numero) if precisa_de_abertura(historico_completo) else None
+        abertura = precisa_de_abertura(historico_completo)
+        perfil = await _perfil(telefone, numero) if abertura else None
 
         # respond é síncrono (SDK da OpenAI); to_thread não trava o loop
         # enquanto a IA pensa, e leva junto o contexto com o consumo.
@@ -136,10 +160,12 @@ async def processar(
             if not await _ligado(telefone, numero):
                 resultado = metricas.DESCARTADO
                 return
+            if desculpa:
+                turno = replace(turno, baloes=com_desculpa(turno.baloes))
             # Passa antes de mandar a ponte: se o envio falhar, o agente já
             # está em silêncio e a corretora assume mesmo assim.
-            passou = await _banco(repositorio.passar_para_corretora, telefone, turno.handoff.value, turno.detalhe)
-            if not passou:
+            resposta = await _abrir(mensagem, repositorio.PASSAGEM, turno.baloes, turno.handoff.value, turno.detalhe)
+            if resposta is None:
                 resultado = metricas.DESCARTADO
                 print(f"Passagem para a corretora: ela já tinha assumido, nada enviado {numero}")
                 return
@@ -147,13 +173,8 @@ async def processar(
             resultado = metricas.PASSOU
             regra = f" regra={turno.rule}" if turno.rule else ""
             print(f"Passagem para a corretora: {turno.handoff.value}{regra} {numero}")
-            motivo_nutricao = MOTIVOS_DE_NUTRICAO.get(turno.handoff)
-            await _salvar_lead(
-                telefone, numero, status=NUTRICAO if motivo_nutricao else ESCALADO, motivo_nutricao=motivo_nutricao
-            )
-            if desculpa:
-                turno = replace(turno, baloes=com_desculpa(turno.baloes))
-            await _passar(telefone, turno, enviar, alertar, numero)
+            await salvar_status(telefone, numero, turno.handoff.value)
+            await concluir_passagem(resposta, enviar, alertar, numero)
             return
 
         if not turno.baloes:
@@ -168,18 +189,31 @@ async def processar(
             return
 
         baloes = com_desculpa(turno.baloes) if desculpa else turno.baloes
-        if await _enviar_baloes(telefone, baloes, enviar, numero):
+        resposta = await _abrir(mensagem, repositorio.ABERTURA if abertura else repositorio.RESPOSTA, baloes)
+        if resposta is None:
+            resultado = metricas.DESCARTADO
+            print(f"Atendimento: outro processo já respondeu a esta mensagem, nada enviado {numero}")
+            return
+        if await enviar_resposta(resposta, enviar, numero):
             resultado = metricas.RESPONDEU
             print(f"Agente respondeu: {len(baloes)} balão(ões){' (retomada)' if retomada else ''} {numero}")
+            await fechar(resposta, repositorio.CONCLUIDA)
         else:
             resultado = metricas.DESCARTADO
+            await fechar(resposta, repositorio.CANCELADA)
+    except asyncio.CancelledError:
+        # O processo está sendo encerrado: não é um turno que falhou, e sem
+        # registro a retomada sabe que esta mensagem ficou para trás.
+        consumo = None
+        raise
     except Exception as erro:
         # Background não tem a quem devolver o erro: fica no log, sem a
         # mensagem da exceção, que pode trazer texto da conversa.
         print(f"Falha no atendimento: {_resumo_do_erro(erro)} {numero}")
     finally:
+        em_andamento.discard(mensagem.wamid)
         if consumo is not None:
-            await _registrar_turno(telefone, numero, consumo, resultado)
+            await _registrar_turno(telefone, numero, consumo, resultado, mensagem.wamid)
 
 
 async def retomar(pendentes: Sequence[Pendente], *, espaco: float | None = None, **parametros) -> None:
@@ -289,8 +323,10 @@ def separar_novas(
     balões, e eles foram gravados depois da mensagem dele. Aí as linhas
     depois do wamid são só do agente (quem chama já conferiu que ela é a
     última do lead e que a conversa está com o agente), e respondiam às
-    mensagens anteriores. A nova é só ela; sem este caso, ela ficaria sem
-    resposta.
+    mensagens anteriores. As novas são as do lead depois da que esses balões
+    respondem (Registro.origem); sem a origem, só ela. Sem este caso, ela
+    ficaria sem resposta. O mesmo vale para o resto de uma abertura cortada,
+    que sai depois de o lead ter escrito de novo.
 
     Boas-vindas de fora do horário não é resposta: o lead que escreveu à
     noite tem as mensagens de antes e de depois dela respondidas de manhã.
@@ -301,18 +337,26 @@ def separar_novas(
     LLM_MAX_HISTORY_MESSAGES).
     """
     limite = limite or ler_limite_historico()
-    posicao = next((i for i in range(len(registros) - 1, -1, -1) if registros[i].wamid == wamid), None)
-    depois = registros[posicao + 1 :] if posicao is not None else []
-    if any(not e_boas_vindas(r) for r in depois):
-        resto = list(registros[:posicao]) + list(depois)
-        return resto[-limite:], [registros[posicao]]
+    posicao = next((i for i in range(len(registros) - 1, -1, -1) if registros[i].wamid == wamid), len(registros) - 1)
+    inicio = _primeira_sem_resposta(registros, posicao)
+    novas = [r for r in registros[inicio : posicao + 1] if r.autor == "lead"]
+    historico = [r for i, r in enumerate(registros) if not (inicio <= i <= posicao and r.autor == "lead")]
+    return historico[-limite:], novas
 
-    corte = len(registros)
-    while corte > 0 and (registros[corte - 1].autor == "lead" or e_boas_vindas(registros[corte - 1])):
-        corte -= 1
-    cauda = registros[corte:]
-    historico = [*registros[:corte], *(r for r in cauda if r.autor != "lead")]
-    return historico[-limite:], [r for r in cauda if r.autor == "lead"]
+
+def _primeira_sem_resposta(registros: Sequence[Registro], posicao: int) -> int:
+    """Onde começam as mensagens do lead ainda sem resposta, até a de `posicao`.
+
+    Um balão com origem responde até ela, mesmo gravado depois de outra
+    mensagem; sem origem (corretora, ou de antes da tabela respostas), até
+    onde ele está.
+    """
+    falas = [(i, r) for i, r in enumerate(registros) if r.autor != "lead" and not e_boas_vindas(r)]
+    if any(i > posicao and r.origem is None for i, r in falas):
+        return posicao
+    onde = {r.wamid: i for i, r in enumerate(registros)}
+    respondidas = [onde.get(r.origem, -1) if r.origem else i for i, r in falas]
+    return max((i for i in respondidas if i < posicao), default=-1) + 1
 
 
 def e_boas_vindas(registro: Registro) -> bool:
@@ -330,7 +374,7 @@ def inicio_fora_do_horario(momento: datetime) -> datetime:
     return datetime.combine(dia, SERVICE_END, tzinfo=SAO_PAULO)
 
 
-async def _registrar_turno(telefone: str, numero: str, consumo: metricas.Consumo, resultado: str) -> None:
+async def _registrar_turno(telefone: str, numero: str, consumo: metricas.Consumo, resultado: str, wamid: str) -> None:
     """Uma linha por turno no log e na tabela turnos; falha aqui nunca chega ao lead.
 
     O log sai antes do banco, para o turno ficar registrado mesmo com o
@@ -345,7 +389,7 @@ async def _registrar_turno(telefone: str, numero: str, consumo: metricas.Consumo
             f"latencia_ms={consumo.latencia_ms} ferramentas={','.join(consumo.ferramentas) or '-'} "
             f"custo={'-' if custo is None else f'{custo:.6f}'} {numero}"
         )
-        await _banco(repositorio.registrar_turno, telefone, consumo, resultado, custo)
+        await _banco(repositorio.registrar_turno, telefone, consumo, resultado, custo, wamid)
     except Exception as erro:
         print(f"Falha ao registrar o turno: {_resumo_do_erro(erro)} {numero}")
 
@@ -369,6 +413,14 @@ async def _salvar_lead(
         print(f"Falha ao gravar a ficha do lead: {_resumo_do_erro(erro)} {numero}")
         return
     print(f"Ficha do lead: campos={','.join(gravados)} {numero}")
+
+
+async def salvar_status(telefone: str, numero: str, motivo: str) -> None:
+    """Status do lead na passagem, pelo motivo dela."""
+    motivo_nutricao = MOTIVOS_DE_NUTRICAO.get(motivo)
+    await _salvar_lead(
+        telefone, numero, status=NUTRICAO if motivo_nutricao else ESCALADO, motivo_nutricao=motivo_nutricao
+    )
 
 
 async def _perfil(telefone: str, numero: str) -> str | None:
@@ -402,9 +454,10 @@ async def _ainda_e_a_vez(mensagem: Mensagem, numero: str, retomada: bool = False
 async def _ligado(telefone: str, numero: str) -> bool:
     """Só o kill switch, sem as outras checagens de _ainda_e_a_vez.
 
-    Entre os balões e na ponte a conversa já pode estar com a corretora
-    (a passagem vem antes da ponte) ou ter mensagem nova do lead: isso não
-    para o que já começou a sair. Desligar o agente para.
+    Antes da passagem: mensagem nova do lead não a impede. Entre os balões
+    quem confere é renovar_resposta, também só o kill switch: a conversa já
+    pode estar com a corretora (a passagem vem antes da ponte), e isso não
+    para o que já começou a sair.
     """
     if (await _banco(repositorio.situacao, telefone)).agente_ligado:
         return True
@@ -416,47 +469,138 @@ def _log_desligado(numero: str) -> None:
     print(f"Atendimento: agente desligado, nada enviado {numero}")
 
 
-async def _passar(telefone: str, turno: Turno, enviar: Enviar | None, alertar: Alertar | None, numero: str) -> None:
+async def concluir_passagem(
+    resposta: Resposta,
+    enviar: Enviar | None,
+    alertar: Alertar | None,
+    numero: str,
+    *,
+    baloes: bool = True,
+    fechar_como: str | None = repositorio.CONCLUIDA,
+) -> None:
     """Ponte para o lead e depois alerta para a corretora, um sem depender do outro.
 
     Falha na ponte ainda deixa o alerta sair (a corretora precisa saber mais
     ainda); falha no alerta só vai para o log, sem texto nem número completo.
+    Nos dois casos a resposta fica aberta e a retomada tenta só o que faltou.
+
+    baloes=False: só o alerta. fechar_como: None deixa aberta (a ponte ainda
+    espera o horário ou o LIGAR AGENTE).
     """
-    motivo = turno.handoff.value
+    ponte_resolvida = not baloes
     # Desligado no meio da ponte, o alerta sai mesmo assim: a conversa já
     # está com a corretora e não entra na conta do LIGAR AGENTE, então o
     # alerta é o único jeito de ela saber.
-    try:
-        if await _enviar_baloes(telefone, turno.baloes, enviar, numero):
-            print(f"Mensagem-ponte enviada: {motivo} {numero}")
-    except Exception as erro:
-        print(f"Falha na mensagem-ponte: {_resumo_do_erro(erro)} {numero}")
-    try:
-        await (alertar or alerta.alertar_corretora)(telefone, motivo, turno.detalhe)
-    except Exception as erro:
-        print(f"Falha no alerta: {_resumo_do_erro(erro)} {numero}")
+    if baloes:
+        try:
+            if await enviar_resposta(resposta, enviar, numero):
+                print(f"Mensagem-ponte enviada: {resposta.motivo} {numero}")
+            else:
+                fechar_como = repositorio.CANCELADA
+            ponte_resolvida = True
+        except Exception as erro:
+            print(f"Falha na mensagem-ponte: {_resumo_do_erro(erro)} {numero}")
+    if not resposta.alerta_enviado:
+        try:
+            if await _banco(repositorio.renovar_resposta, resposta.id, resposta.retomadas) is None:
+                print(f"Alerta: outro processo assumiu a passagem, nada enviado {numero}")
+                return
+            await (alertar or alerta.alertar_corretora)(resposta.telefone, resposta.motivo, resposta.detalhe)
+            await _banco(repositorio.marcar_alerta, resposta.id)
+        except Exception as erro:
+            print(f"Falha no alerta: {_resumo_do_erro(erro)} {numero}")
+            return
+    if ponte_resolvida and fechar_como:
+        await fechar(resposta, fechar_como)
 
 
-async def _boas_vindas(telefone: str, momento: datetime, enviar: Enviar | None, numero: str) -> None:
+async def _boas_vindas(mensagem: Mensagem, momento: datetime, enviar: Enviar | None, numero: str) -> None:
     desde = inicio_fora_do_horario(momento)
-    if await _banco(repositorio.agente_enviou_desde, telefone, BOAS_VINDAS, desde):
+    if await _banco(repositorio.agente_enviou_desde, mensagem.telefone, BOAS_VINDAS, desde):
         print(f"Fora do horário: boas-vindas já enviada nesta noite {numero}")
         return
-    if await _enviar_baloes(telefone, [BOAS_VINDAS], enviar, numero):
+    resposta = await _abrir(mensagem, repositorio.BOAS_VINDAS_DA_NOITE, [BOAS_VINDAS])
+    if resposta is None:
+        print(f"Fora do horário: outro processo já manda a boas-vindas {numero}")
+        return
+    if await enviar_resposta(resposta, enviar, numero):
         print(f"Fora do horário: boas-vindas enviada {numero}")
+        await fechar(resposta, repositorio.CONCLUIDA)
+    else:
+        await fechar(resposta, repositorio.CANCELADA)
 
 
-async def _enviar_baloes(telefone: str, baloes: Sequence[str], enviar: Enviar | None, numero: str) -> bool:
-    """Envia na ordem; False se o agente foi desligado antes de algum balão."""
+async def _terminar_abertura(mensagem: Mensagem, enviar: Enviar | None, numero: str) -> bool:
+    """O lead escreveu com a abertura dele ainda aberta: ela termina antes da resposta nova.
+
+    Andando (este processo ou outro está mandando), espera. Parada, manda o
+    que falta; sem nenhum balão enviado, cancela, e a mensagem nova recebe a
+    abertura inteira. True se houve o que esperar ou mandar.
+    """
+    esperou = 0.0
+    achou = False
+    while esperou < MAX_ESPERA_DA_ABERTURA_SEGUNDOS:
+        aberta = await _banco(repositorio.abertura_aberta, mensagem.telefone, mensagem.wamid)
+        if aberta is None:
+            return achou
+        achou = True
+        resposta, parada_ha = aberta
+        if parada_ha > PARADA_SEGUNDOS:
+            if not resposta.enviados or resposta.retomadas >= MAX_RETOMADAS:
+                await fechar(resposta, repositorio.CANCELADA)
+                return True
+            reservada = await reservar(resposta)
+            if reservada is not None:
+                print(f"Abertura cortada: {len(resposta.baloes) - resposta.enviados} balão(ões) antes da resposta {numero}")
+                enviou = await enviar_resposta(reservada, enviar, numero)
+                await fechar(reservada, repositorio.CONCLUIDA if enviou else repositorio.CANCELADA)
+                return True
+        await asyncio.sleep(OLHAR_ABERTURA_SEGUNDOS)
+        esperou += OLHAR_ABERTURA_SEGUNDOS
+    return achou
+
+
+async def _abrir(
+    mensagem: Mensagem, tipo: str, baloes: Sequence[str], motivo: str | None = None, detalhe: dict | None = None
+) -> Resposta | None:
+    return await _banco(
+        repositorio.abrir_resposta, mensagem.telefone, mensagem.wamid, tipo, list(baloes), motivo, detalhe
+    )
+
+
+async def reservar(resposta: Resposta) -> Resposta | None:
+    """Assume uma resposta parada; None se outro processo foi mais rápido."""
+    if not await _banco(repositorio.reservar_resposta, resposta.id, resposta.retomadas, PARADA_SEGUNDOS):
+        return None
+    return replace(resposta, retomadas=resposta.retomadas + 1)
+
+
+async def fechar(resposta: Resposta, situacao: str) -> None:
+    await _banco(repositorio.fechar_resposta, resposta.id, resposta.retomadas, situacao)
+
+
+async def enviar_resposta(resposta: Resposta, enviar: Enviar | None, numero: str) -> bool:
+    """Envia na ordem os balões que faltam; False se o agente foi desligado
+    ou se outro processo assumiu a resposta antes de algum balão.
+
+    Se o processo morrer entre enviar e gravar, a retomada repete esse balão:
+    a YCloud não diz o que já saiu, e repetir é melhor do que faltar.
+    """
     enviar = enviar or ycloud.enviar_texto
-    for balao in baloes:
+    for posicao in range(resposta.enviados, len(resposta.baloes)):
         # Antes de cada um: PARAR AGENTE vale já no balão seguinte.
-        if not await _ligado(telefone, numero):
+        ligado = await _banco(repositorio.renovar_resposta, resposta.id, resposta.retomadas)
+        if ligado is None:
+            print(f"Atendimento: outro processo assumiu a resposta, nada mais enviado {numero}")
+            return False
+        if not ligado:
+            _log_desligado(numero)
             return False
         # Um balão de cada vez e na ordem: grava logo depois de enviar, para
         # o banco refletir o que o lead viu mesmo se um envio do meio falhar.
-        wamid = await enviar(telefone, balao)
-        await _banco(repositorio.registrar_envio, telefone, wamid, balao)
+        balao = resposta.baloes[posicao]
+        wamid = await enviar(resposta.telefone, balao)
+        await _banco(repositorio.registrar_envio, resposta.telefone, wamid, balao, resposta.id, posicao)
     return True
 
 

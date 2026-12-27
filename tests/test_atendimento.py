@@ -1,6 +1,6 @@
 """Fluxo do atendimento em background, com banco, IA, envio e relógio falsos."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -23,7 +23,7 @@ from app.controle import Pendente
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, HandoffReason
 from app.prompts import ponte
-from app.repositorio import Manha, Registro, Situacao
+from app.repositorio import Manha, Registro, Resposta, RespostaParada, SemProcessamento, Situacao
 
 LEAD = "+5511999998888"
 NUMERO_MASCARADO = "+55119****8888"
@@ -47,6 +47,17 @@ class Linha:
     tipo: str
     texto: str | None
     em: datetime
+    resposta_id: int | None = None
+
+
+@dataclass
+class RespostaGravada:
+    """Linha da tabela respostas."""
+
+    resposta: Resposta
+    origem: str
+    em: datetime
+    situacao: str = "aberta"
 
 
 class BancoFalso:
@@ -71,6 +82,8 @@ class BancoFalso:
         # Nome do perfil do WhatsApp por telefone (leads.nome).
         self.nomes: dict[str, str] = {}
         self.falhar_no_nome = False
+        self.respostas: list[RespostaGravada] = []
+        self.reprocessadas: set[str] = set()
 
     def executar(self, funcao, *args):
         return getattr(self, funcao.__name__)(*args)
@@ -96,14 +109,28 @@ class BancoFalso:
     def situacao(self, telefone):
         da_conversa = [l for l in self.linhas if l.telefone == telefone]
         do_lead = [i for i, l in enumerate(da_conversa) if l.autor == "lead"]
-        depois = da_conversa[do_lead[-1] + 1 :] if do_lead else da_conversa
-        respondida = any(not (l.autor == "agente" and l.texto == BOAS_VINDAS) for l in depois)
+        respondida = self._respondida_ate(da_conversa) >= (do_lead[-1] if do_lead else 0)
         ultima = da_conversa[do_lead[-1]].wamid if do_lead else None
         return Situacao(self.estados.get(telefone), ultima, self.ligado, respondida)
 
+    def _respondida_ate(self, da_conversa):
+        """Posição da última mensagem respondida; balão de uma resposta conta na da origem dela."""
+        onde = {l.wamid: i for i, l in enumerate(da_conversa)}
+        return max(
+            (
+                onde[self.origem_de(l)] if l.resposta_id else i
+                for i, l in enumerate(da_conversa)
+                if l.autor != "lead" and not (l.autor == "agente" and l.texto == BOAS_VINDAS)
+            ),
+            default=-1,
+        )
+
+    def origem_de(self, linha):
+        return self.respostas[linha.resposta_id - 1].origem if linha.resposta_id else None
+
     def ultimas_mensagens(self, telefone, limite):
         da_conversa = [l for l in self.linhas if l.telefone == telefone][-limite:]
-        return [Registro(l.autor, l.tipo, l.texto, l.wamid) for l in da_conversa]
+        return [Registro(l.autor, l.tipo, l.texto, l.wamid, self.origem_de(l)) for l in da_conversa]
 
     def passar_para_corretora(self, telefone, motivo, detalhe):
         if self.estados.get(telefone) == "corretora":
@@ -112,10 +139,96 @@ class BancoFalso:
         self.passagens.append((telefone, motivo, detalhe))
         return True
 
-    def registrar_envio(self, telefone, wamid, texto):
-        self.linhas.append(Linha(telefone, wamid, "agente", "text", texto, self.relogio))
+    def registrar_envio(self, telefone, wamid, texto, resposta_id=None, posicao=0):
+        self.linhas.append(Linha(telefone, wamid, "agente", "text", texto, self.relogio, resposta_id))
+        if resposta_id:
+            self._mudar(resposta_id, enviados=posicao + 1)
 
-    def registrar_turno(self, telefone, consumo, resultado, custo):
+    # Tabela respostas. O id é a posição na lista, a partir de 1.
+    def _mudar(self, resposta_id, situacao=None, **campos):
+        gravada = self.respostas[resposta_id - 1]
+        gravada.resposta = replace(gravada.resposta, **campos)
+        gravada.em = self.relogio
+        gravada.situacao = situacao or gravada.situacao
+
+    def _da_vez(self, resposta_id, retomadas):
+        gravada = self.respostas[resposta_id - 1]
+        return gravada.situacao == "aberta" and gravada.resposta.retomadas == retomadas
+
+    def abrir_resposta(self, telefone, wamid, tipo, baloes, motivo, detalhe):
+        noite = tipo == "boas_vindas"
+        if any(g.origem == wamid and g.situacao != "cancelada" and (g.resposta.tipo == "boas_vindas") == noite for g in self.respostas):
+            return None
+        if tipo == "passagem" and not self.passar_para_corretora(telefone, motivo, detalhe):
+            return None
+        resposta = Resposta(len(self.respostas) + 1, telefone, tipo, tuple(baloes), motivo=motivo, detalhe=detalhe)
+        self.respostas.append(RespostaGravada(resposta, wamid, self.relogio))
+        return resposta
+
+    def renovar_resposta(self, resposta_id, retomadas):
+        if not self._da_vez(resposta_id, retomadas):
+            return None
+        self._mudar(resposta_id)
+        return self.ligado
+
+    def marcar_alerta(self, resposta_id):
+        self._mudar(resposta_id, alerta_enviado=True)
+
+    def fechar_resposta(self, resposta_id, retomadas, situacao):
+        if self._da_vez(resposta_id, retomadas):
+            self._mudar(resposta_id, situacao=situacao)
+
+    def _parada_ha(self, gravada):
+        return (self.relogio - gravada.em).total_seconds()
+
+    def reservar_resposta(self, resposta_id, retomadas, segundos):
+        if not self._da_vez(resposta_id, retomadas) or self._parada_ha(self.respostas[resposta_id - 1]) <= segundos:
+            return False
+        self._mudar(resposta_id, retomadas=retomadas + 1)
+        return True
+
+    def respostas_paradas(self, segundos):
+        paradas = []
+        for g in self.respostas:
+            if g.situacao != "aberta" or self._parada_ha(g) <= segundos:
+                continue
+            da_conversa = [l for l in self.linhas if l.telefone == g.resposta.telefone]
+            origem = next(i for i, l in enumerate(da_conversa) if l.wamid == g.origem)
+            ultima = max(i for i, l in enumerate(da_conversa) if l.autor == "lead")
+            corretora = any(l.autor == "corretora" for l in da_conversa[origem:])
+            estado = self.estados[g.resposta.telefone]
+            paradas.append(RespostaParada(g.resposta, estado, self.ligado, ultima > origem, da_conversa[ultima].em, corretora))
+        return paradas
+
+    def abertura_aberta(self, telefone, wamid):
+        for g in reversed(self.respostas):
+            if (g.resposta.telefone, g.resposta.tipo, g.situacao) == (telefone, "abertura", "aberta") and g.origem != wamid:
+                return g.resposta, self._parada_ha(g)
+        return None
+
+    def mensagens_sem_processamento(self, minutos, horas):
+        if not self.ligado:
+            return []
+        achadas = []
+        for telefone in self.estados:
+            ultima = [l for l in self.linhas if l.telefone == telefone and l.autor == "lead"][-1]
+            idade = self.relogio - ultima.em
+            rastro = {g.origem for g in self.respostas if g.situacao != "cancelada"} | {t["mensagem"] for t in self.turnos}
+            if (
+                self.estados[telefone] == "agente"
+                and timedelta(minutes=minutos) < idade < timedelta(hours=horas)
+                and ultima.wamid not in rastro | self.reprocessadas
+                and not self.situacao(telefone).respondida
+            ):
+                achadas.append(SemProcessamento(ultima.wamid, telefone, ultima.em, ultima.em))
+        return achadas
+
+    def reservar_mensagem(self, wamid):
+        nova = wamid not in self.reprocessadas
+        self.reprocessadas.add(wamid)
+        return nova
+
+    def registrar_turno(self, telefone, consumo, resultado, custo, mensagem=None):
         if self.falhar_no_turno:
             raise RuntimeError("banco fora do ar")
         self.turnos.append(
@@ -128,6 +241,7 @@ class BancoFalso:
                 "ferramentas": list(consumo.ferramentas),
                 "resultado": resultado,
                 "custo": custo,
+                "mensagem": mensagem,
             }
         )
 
@@ -926,6 +1040,7 @@ async def test_turno_soma_todas_as_chamadas_a_ia(banco, envio, capsys, monkeypat
             "ferramentas": ["consultar_regioes"],
             "resultado": "respondeu",
             "custo": pytest.approx(0.00051),
+            "mensagem": banco.linhas[2].wamid,
         }
     ]
     log = capsys.readouterr().out

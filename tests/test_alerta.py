@@ -194,6 +194,12 @@ def test_todo_motivo_tem_texto_completo_e_sem_ponto_no_fim(motivo):
     assert len(texto) <= MAX_VARIAVEL
 
 
+def test_rascunho_bloqueado_serve_para_resposta_travada_e_quebrada():
+    assert motivo_do_alerta("rascunho_bloqueado") == (
+        "mandou uma mensagem que o Cauê não conseguiu responder. Falta você responder"
+    )
+
+
 def test_alerta_sem_o_detalhe_ainda_sai():
     assert "quer visitar (não informado)" in motivo_do_alerta("visita_escolhida")
 

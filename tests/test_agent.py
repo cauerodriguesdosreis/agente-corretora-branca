@@ -343,6 +343,11 @@ def test_normalizar_saida_troca_hifens_e_espacos_especiais():
     assert normalizar_saida(texto_ia) == "Plantão de Campo Limpo, 2 quartos\nRG-CPF e pré-análise\n\nOk"
 
 
+def test_normalizar_saida_tira_invisiveis_e_preserva_os_emojis():
+    assert normalizar_saida("RG\u200b\u2060 ok\ufeff") == "RG ok"
+    assert normalizar_saida("Oi 👩\u200d💻") == "Oi 👩\u200d💻"
+
+
 def test_milhar_com_espaco_fino_e_bloqueado_depois_de_normalizar():
     ia = IAFalsa("Dá uns 230\u202f000 de financiamento")
 
@@ -1473,3 +1478,143 @@ def test_teste_real_da_visita_de_noite(monkeypatch):
     assert "ainda não escolheu o plantão" in ia.chamadas[1][-1]["content"]
     locais = json.loads(ia.chamadas[2][-1]["content"])["locais_prioritarios"]
     assert [l["local"] for l in locais] == ["Guarapiranga", "Guido Caloi"]
+
+
+# --- Lista montada pelo código e texto quebrado ----------------------------------
+
+CONSULTA_CLT = '{"tipo_renda": "CLT"}'
+QUEBRADO = "RG\u200b\n\n...\n\n... Oops! ... … …"
+
+
+@pytest.mark.parametrize("cola", ["\n\n", "\n", ""])
+def test_teste_real_da_lista_colada_em_texto_quebrado(cola, capsys):
+    lista = consultar_documentos("CLT")["lista"]
+    ia = IAFalsa(
+        pede(("1", "registrar_lead", '{"vinculo": "clt"}'), ("2", "consultar_documentos", CONSULTA_CLT)),
+        f"{QUEBRADO}{cola}{lista}",
+    )
+
+    turno = respond(["meu cpf é 529.982.247-25 pode consultar?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is None
+    assert turno.baloes == [f"{ABERTURA_DA_LISTA}\n{lista}", FECHAMENTO_DA_LISTA]
+    assert len(turno.baloes[0].splitlines()) == 1 + 8
+    # A etapa da lista já limpou: não conta como quebrado, sem nova chamada.
+    assert len(ia.chamadas) == 2
+    assert "Oops" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argumentos",
+    [
+        {"tipo_renda": "CLT"},
+        {"tipo_renda": "Autonomo"},
+        {"tipo_renda": "CLT", "tipo_renda_outra_pessoa": "Autonomo"},
+    ],
+    ids=["clt", "autonomo", "casal"],
+)
+def test_lista_inteira_num_balao_so_para_cada_tipo(argumentos):
+    lista = consultar_documentos(**argumentos)["lista"]
+    pela_metade = "\n\n".join(["Perfeito!", "Tá joia!", *lista.splitlines()[:3]])
+    ia = IAFalsa(pede(("1", "consultar_documentos", json.dumps(argumentos))), pela_metade)
+
+    turno = respond(["quero fazer on-line"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.baloes == [f"{ABERTURA_DA_LISTA}\n{lista}", FECHAMENTO_DA_LISTA]
+
+
+@pytest.mark.parametrize(
+    "antes, resposta",
+    [
+        ("Pode juntar sim, até com amigo 😊", "Pode juntar sim, até com amigo 😊"),
+        ("Sim, pode mandar os documentos por aqui!", "Sim, pode mandar os documentos por aqui!"),
+        ("Fica na Av. Guido Caloi, 1002.\n\nOops! ...", "Fica na Av. Guido Caloi, 1002."),
+        ("Pode juntar sim.\n\nÉ sem custo.\n\nTá joia!", "Pode juntar sim.\nÉ sem custo.\nTá joia!"),
+    ],
+)
+def test_resposta_a_pergunta_do_lead_fica_antes_da_lista(antes, resposta):
+    lista = consultar_documentos("CLT")["lista"]
+    ia = IAFalsa(pede(("1", "consultar_documentos", CONSULTA_CLT)), f"{antes}\n\n{lista}")
+
+    turno = respond(["quero on-line. posso juntar com um amigo?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.baloes == [resposta, f"{ABERTURA_DA_LISTA}\n{lista}", FECHAMENTO_DA_LISTA]
+
+
+@pytest.mark.parametrize("antes", ["RG", "Carteira de", "Os documentos que você", "Maravilha!", "..."])
+def test_pedaco_antes_da_lista_sai(antes):
+    lista = consultar_documentos("CLT")["lista"].splitlines()
+    assert montar_lista("\n\n".join([antes, *lista]), lista)[0].startswith(ABERTURA_DA_LISTA)
+
+
+def test_so_um_pedaco_de_item_vira_a_lista():
+    lista = consultar_documentos("CLT")["lista"].splitlines()
+    assert montar_lista("RG\n\n...", lista) == ["\n".join([ABERTURA_DA_LISTA, *lista]), FECHAMENTO_DA_LISTA]
+
+
+def test_trava_de_preco_vale_para_o_texto_antes_da_lista():
+    lista = consultar_documentos("CLT")["lista"]
+    ia = IAFalsa(pede(("1", "consultar_documentos", CONSULTA_CLT)), f"A parcela fica em 800 por mês.\n\n{lista}")
+
+    assert respond(["quero on-line"], history=JA_CONVERSANDO, llm=ia).handoff is HandoffReason.BLOCKED_DRAFT
+
+
+def test_texto_quebrado_se_corrige_na_segunda_chamada(capsys):
+    ia = IAFalsa(pede(("1", "consultar_regioes", "{}")), "... Oops! ... … …", "Temos sim em Interlagos!")
+
+    turno = respond(["tem em Interlagos?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.handoff is None
+    assert turno.baloes == ["Temos sim em Interlagos!"]
+    # As ferramentas não rodam de novo: mesma conversa, com o resultado delas, e "none".
+    assert (turno.ferramentas, ia.escolhas) == (["consultar_regioes"], ["auto", "auto", "none"])
+    assert ia.chamadas[2] == ia.chamadas[1]
+    log = capsys.readouterr().out
+    assert "texto quebrado, a IA é chamada mais uma vez" in log and "Oops" not in log
+
+
+@pytest.mark.parametrize("segunda", ["...", "", pede(("2", "consultar_regioes", "{}"))], ids=["quebrada", "vazia", "so_ferramenta"])
+def test_texto_quebrado_duas_vezes_passa_a_conversa(segunda, capsys):
+    ia = IAFalsa("Tá joia\n\n... …", segunda)
+
+    turno = respond(["tem em Interlagos?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert len(ia.chamadas) == 2
+    assert (turno.handoff, turno.rule) == (HandoffReason.BLOCKED_DRAFT, "texto_quebrado")
+    assert turno.baloes == ponte(HandoffReason.BLOCKED_DRAFT)
+    assert turno.ferramentas == []
+    assert "Tá joia" not in capsys.readouterr().out
+
+
+def test_texto_so_com_invisiveis_conta_como_quebrado():
+    turno = respond(["oi"], history=JA_CONVERSANDO, llm=IAFalsa("\u200b", "Me conta: já visitou?"))
+    assert turno.baloes == ["Me conta: já visitou?"]
+
+
+@pytest.mark.parametrize("segunda, antes", [("Temos sim!", ["Temos sim!"]), ("", [])])
+def test_texto_quebrado_junto_da_explicacao(segunda, antes):
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao"}'), conteudo="... Oops! ..."), segunda)
+
+    turno = respond(["é o primeiro. tem na Guido?"], history=PERGUNTA_1, llm=ia)
+
+    assert turno.baloes == [*antes, *roteiro.explicacao()]
+    # O texto quebrado não volta para a IA continuar dele.
+    assert all("Oops" not in (m["content"] or "") for m in ia.chamadas[1])
+    assert turno.lead == {"contato_anterior": False, "estagio": "primeiro_contato"}
+
+
+def test_texto_quebrado_duas_vezes_junto_da_explicacao_passa_a_conversa():
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao"}'), conteudo="..."), "… …")
+
+    turno = respond(["é o primeiro"], history=PERGUNTA_1, llm=ia)
+
+    assert (turno.handoff, turno.rule) == (HandoffReason.BLOCKED_DRAFT, "texto_quebrado")
+
+
+@pytest.mark.parametrize("resposta", ["Perfeito!", "Tá joia 😊", "Hmm... entendi", "Ok", "😊", "11h então!"])
+def test_resposta_curta_normal_sai_sem_nova_chamada(resposta):
+    ia = IAFalsa(resposta)
+
+    turno = respond(["pode ser"], history=JA_CONVERSANDO, llm=ia)
+
+    assert (turno.text, turno.handoff, len(ia.chamadas)) == (resposta, None, 1)

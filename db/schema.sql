@@ -132,6 +132,49 @@ CREATE TABLE IF NOT EXISTS turnos (
 
 CREATE INDEX IF NOT EXISTS turnos_telefone_criado_em ON turnos (telefone, criado_em);
 
+-- Resposta do agente, inteira, gravada antes do primeiro balão (ADR 0009): se
+-- o processo morrer no meio (deploy, reinício), outro manda só o que falta.
+-- origem_id: a mensagem do lead que ela responde.
+-- enviados: quantos balões já saíram, na ordem de baloes.
+-- motivo, detalhe e alerta_enviado: só na passagem para a corretora.
+-- atualizada_em: último progresso; parada há mais de 60 s, pode ser retomada.
+-- retomadas: sobe a cada reserva e serve de senha: o processo que perdeu a
+-- reserva não manda mais nada.
+CREATE TABLE IF NOT EXISTS respostas (
+    id             BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    telefone       TEXT NOT NULL REFERENCES leads (telefone),
+    origem_id      BIGINT NOT NULL REFERENCES mensagens (id),
+    tipo           TEXT NOT NULL CHECK (tipo IN ('resposta', 'abertura', 'passagem', 'boas_vindas')),
+    baloes         TEXT[] NOT NULL,
+    enviados       INTEGER NOT NULL DEFAULT 0,
+    motivo         TEXT,
+    detalhe        JSONB,
+    alerta_enviado BOOLEAN NOT NULL DEFAULT false,
+    situacao       TEXT NOT NULL DEFAULT 'aberta'
+        CHECK (situacao IN ('aberta', 'concluida', 'cancelada')),
+    retomadas      INTEGER NOT NULL DEFAULT 0,
+    criada_em      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    atualizada_em  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Uma resposta só para cada mensagem do lead, mesmo com dois processos ao
+-- mesmo tempo. A boas-vindas da noite conta à parte: de manhã a mesma mensagem
+-- recebe a resposta de verdade. Cancelada libera a mensagem (LIGAR AGENTE).
+CREATE UNIQUE INDEX IF NOT EXISTS respostas_uma_por_mensagem
+    ON respostas (origem_id, (tipo = 'boas_vindas')) WHERE situacao <> 'cancelada';
+CREATE INDEX IF NOT EXISTS respostas_abertas ON respostas (atualizada_em) WHERE situacao = 'aberta';
+
+-- De que resposta é o balão: um que sai depois de o lead escrever de novo
+-- responde à mensagem antiga, e não à nova.
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS resposta_id BIGINT REFERENCES respostas (id);
+-- Quando a linha foi gravada (recebida_em é a hora do WhatsApp, que pode
+-- chegar atrasada) e quando ela foi reprocessada, uma vez só, porque o
+-- processo morreu antes de responder.
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS gravada_em TIMESTAMPTZ NOT NULL DEFAULT now();
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS reprocessada_em TIMESTAMPTZ;
+-- A mensagem do lead que o turno atendeu.
+ALTER TABLE turnos ADD COLUMN IF NOT EXISTS mensagem_wamid TEXT;
+
 -- Segundos entre inicio e fim contando só das 6h às 21h de São Paulo, o
 -- horário em que o agente responde (app/guardrails.py). Todo dia da semana.
 -- STRICT: sem fim (conversa ainda sem resposta), nulo, e não zero.

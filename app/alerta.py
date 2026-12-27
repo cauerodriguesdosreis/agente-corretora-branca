@@ -42,7 +42,7 @@ MOTIVOS = {
     "special_case": "é aposentado, pensionista ou servidor, ou já tem imóvel. Falta você avaliar e responder",
     "insistiu_em_valor": "insistiu em saber valores e não recebeu nenhum número. Falta você explicar",
     "irritado": "ficou irritado com o atendimento. Fale com ele assim que puder",
-    "rascunho_bloqueado": "perguntou algo que o Cauê não pode responder. Falta você responder",
+    "rascunho_bloqueado": "mandou uma mensagem que o Cauê não conseguiu responder. Falta você responder",
 }
 
 # Modelo cadastrado na YCloud, na conta do remetente. Corpo:

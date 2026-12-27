@@ -94,6 +94,9 @@ def test_correcao_dos_sinais(etapa, marcas, lidos, notas):
         ("v_plantao", "plantao=Guarapiranga", [Sinal("plantao", "Guarapiranga")], True, None, False),
         ("v_plantao", "plantao=Guarapiranga", [Sinal("plantao", "Guido Caloi")], True, None, True),
         ("v_plantao", "nao:plantao", [Sinal("plantao", "Guarapiranga")], False, None, True),
+        # Texto livre vem vazio do progresso, e mesmo assim conta como dito.
+        ("v_horario", "horario=recusou, preferencia", [Sinal("horario", "recusou"), Sinal("preferencia")], True, None, False),
+        ("v_periodo", "dia=sabado", [Sinal("preferencia")], False, None, False),
         # Leitura inválida: nada foi lido.
         ("renda", "nao:mei", [], False, False, False),
     ],

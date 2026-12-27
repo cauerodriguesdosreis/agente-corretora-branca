@@ -220,7 +220,9 @@ def acao(etapa: str, esperados: Sequence[Esperado], lidos: Sequence[Sinal]) -> A
         for x in esperados
         if x.tipo in ("tem", "nega")
     ]
-    certa, feita = agir(etapa, marcados), agir(etapa, lidos)
+    # O progresso não guarda texto livre do lead: vazio aqui é "disse", e não "não disse".
+    ditos = [replace(s, valor=s.valor or "x") if SINAIS[s.nome] is leitura.LIVRE else s for s in lidos]
+    certa, feita = agir(etapa, marcados), agir(etapa, ditos)
     vai = next((x.sinal for x in esperados if x.tipo == "vai"), None)
     # "vai:" diz a etapa seguinte quando as marcas não contam tudo: aí não é para passar.
     devia = certa.motivo is not None and vai is None

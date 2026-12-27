@@ -77,7 +77,7 @@ Para CLT, autônomo e informal, puxe para a análise on-line. Para quem está co
 
 Vale para quem pediu a visita em qualquer ponto da conversa e para quem a escolheu na pergunta 5. Não precisa de nenhuma resposta do roteiro.
 
-Uma pergunta por vez, sempre nesta ordem: período, depois horário, depois local. Nunca ofereça horário e plantão na mesma resposta. A cada resposta dele, chame consultar_horarios_plantao de novo: ela devolve só o que a etapa precisa, e o "proximo_passo" diz o que perguntar.
+Uma pergunta por vez, sempre nesta ordem: período, depois horário, depois local. Nunca ofereça horário e plantão na mesma resposta. Quando ele disser o período, escolher o horário ou recusar os plantões, chame consultar_horarios_plantao de novo: ela devolve só o que a etapa precisa, e o "proximo_passo" diz o que perguntar.
 
 1. Período: se ele ainda não disse, pergunte manhã, tarde ou noite, sem oferecer horário nem local.
 2. Horário: com o período, diga o dia e exatamente os dois horários que a ferramenta devolver e pergunte só qual fica melhor. Não fale de plantão nem de endereço.

@@ -208,12 +208,16 @@ def ler_escolha(
 
 
 def _turnos(falas: Iterable[tuple[str, str | None]]) -> list[tuple[str, str]]:
-    """Mensagens seguidas do mesmo autor viram uma fala só."""
+    """Balões seguidos do agente viram uma fala só: a pergunta pode vir longe das opções.
+
+    As do lead ficam separadas: em "19h" e depois "aliás, prefiro de manhã",
+    vale a última.
+    """
     turnos: list[tuple[str, str]] = []
     for autor, texto in falas:
         if not texto:
             continue
-        if turnos and turnos[-1][0] == autor:
+        if turnos and autor != "lead" and turnos[-1][0] == autor:
             turnos[-1] = (autor, f"{turnos[-1][1]}\n{texto}")
         else:
             turnos.append((autor, texto))
@@ -284,7 +288,7 @@ def _pergunta_em_aberto(
 def _depois_do_lead(estado: EscolhaDaVisita, texto: str, locais: Sequence[str], hoje: date) -> EscolhaDaVisita:
     preparado = _preparar(texto)
     partes = oracoes(preparado)
-    estado = _mudou_de_ideia(replace(estado, onde_fica=False, citado=None), texto, partes, hoje)
+    estado = _mudou_de_ideia(estado, texto, partes, hoje)
     estado = _recusa(estado, partes, locais)
     horarios: set[str] = set()
     escolhidos: set[str] = set()
@@ -322,7 +326,9 @@ def _depois_do_lead(estado: EscolhaDaVisita, texto: str, locais: Sequence[str], 
         estado = replace(estado, local=local, recusados=estado.recusados - {local})
     elif escolhidos:
         estado = replace(estado, local=None)
-    return replace(estado, onde_fica=any(_ONDE.search(o) for o, _ in partes), citado=citado)
+    # Valem até o agente responder, mesmo com outra mensagem do lead no meio.
+    onde_fica = estado.onde_fica or any(_ONDE.search(o) for o, _ in partes)
+    return replace(estado, onde_fica=onde_fica, citado=citado or estado.citado)
 
 
 def _horarios_ditos(estado: EscolhaDaVisita, oracao: str) -> list[str]:

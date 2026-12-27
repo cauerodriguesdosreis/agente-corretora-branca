@@ -1,12 +1,13 @@
 """Textos do agente que a Corretora Branca revisa sem passar por Python.
 
 - sistema.md: prompt de sistema da IA.
+- leitura.md: prompt da leitura (app/leitura.py), que define cada sinal do lead.
 - pontes.md: mensagens-ponte da passagem para a corretora (ADR 0005), uma
   por motivo. Texto fixo, nunca da IA.
 - roteiro.md: abertura e explicação do roteiro inicial da corretora, com o
   trecho do anúncio isolado. Texto fixo, nunca da IA (montado em app/roteiro.py).
 
-Os três são lidos e validados uma vez, na subida (app/main.py): arquivo
+Todos são lidos e validados uma vez, na subida (app/main.py): arquivo
 ausente, vazio ou inválido derruba o servidor, em vez de o agente responder
 sem regras ou passar uma conversa em silêncio.
 """
@@ -27,6 +28,7 @@ BOAS_VINDAS = (
 )
 
 ARQUIVO_SISTEMA = Path(__file__).with_name("sistema.md")
+ARQUIVO_LEITURA = Path(__file__).with_name("leitura.md")
 ARQUIVO_PONTES = Path(__file__).with_name("pontes.md")
 ARQUIVO_ROTEIRO = Path(__file__).with_name("roteiro.md")
 
@@ -51,6 +53,14 @@ def prompt_do_sistema() -> str:
     texto = ARQUIVO_SISTEMA.read_text(encoding="utf-8").strip()
     if not texto:
         raise RuntimeError(f"{ARQUIVO_SISTEMA.name} está vazio")
+    return texto
+
+
+@cache
+def prompt_da_leitura() -> str:
+    texto = ARQUIVO_LEITURA.read_text(encoding="utf-8").strip()
+    if not texto:
+        raise RuntimeError(f"{ARQUIVO_LEITURA.name} está vazio")
     return texto
 
 

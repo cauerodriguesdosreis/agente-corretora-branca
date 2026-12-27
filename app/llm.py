@@ -92,6 +92,9 @@ class ClienteLLM(Protocol):
         mensagens: Sequence[dict[str, Any]],
         ferramentas: Sequence[dict[str, Any]] | None = None,
         escolha_ferramenta: str | dict[str, Any] | None = None,
+        *,
+        max_tokens: int = MAX_TOKENS_SAIDA,
+        temperatura: float = TEMPERATURA,
     ) -> Any:
         """Uma chamada com ferramentas; devolve a message (content e tool_calls)."""
         ...
@@ -165,6 +168,9 @@ class ClienteChat:
         mensagens: Sequence[dict[str, Any]],
         ferramentas: Sequence[dict[str, Any]] | None = None,
         escolha_ferramenta: str | dict[str, Any] | None = None,
+        *,
+        max_tokens: int = MAX_TOKENS_SAIDA,
+        temperatura: float = TEMPERATURA,
     ) -> Any:
         """Uma chamada de Chat Completions; devolve a message (texto e tool_calls).
 
@@ -186,8 +192,8 @@ class ClienteChat:
             resposta = self._cliente.chat.completions.create(
                 model=self._model,
                 messages=list(mensagens),
-                temperature=TEMPERATURA,
-                max_completion_tokens=MAX_TOKENS_SAIDA,
+                temperature=temperatura,
+                max_completion_tokens=max_tokens,
                 **extras,
             )
             uso = resposta.usage

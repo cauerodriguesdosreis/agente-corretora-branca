@@ -175,6 +175,46 @@ ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS reprocessada_em TIMESTAMPTZ;
 -- A mensagem do lead que o turno atendeu.
 ALTER TABLE turnos ADD COLUMN IF NOT EXISTS mensagem_wamid TEXT;
 
+-- Em que ponto a conversa está (app/andamento.py explica cada campo): o código
+-- grava o que perguntou e ofereceu, em vez de reler o texto das mensagens.
+CREATE TABLE IF NOT EXISTS andamentos (
+    telefone            TEXT PRIMARY KEY REFERENCES leads (telefone),
+    etapa               TEXT NOT NULL DEFAULT 'inicio'
+        CONSTRAINT andamentos_etapa_check CHECK (etapa IN (
+            'inicio', 'contato', 'renda', 'vinculo', 'caminho', 'documentos',
+            'v_periodo', 'v_horario', 'v_plantao', 'v_dia', 'v_preferencia', 'encerrada')),
+    etapa_anterior      TEXT,
+    explicacao_enviada  BOOLEAN NOT NULL DEFAULT false,
+    quer                TEXT CHECK (quer IN ('analise', 'visita')),
+    periodo             TEXT CHECK (periodo IN ('manha', 'tarde', 'noite')),
+    dia                 DATE,
+    horarios_oferecidos TEXT[] NOT NULL DEFAULT '{}',
+    horario             TEXT,
+    plantoes_oferecidos TEXT[] NOT NULL DEFAULT '{}',
+    plantao             TEXT,
+    plantoes_recusados  TEXT[] NOT NULL DEFAULT '{}',
+    recusou_analise     BOOLEAN NOT NULL DEFAULT false,
+    recusou_visita      BOOLEAN NOT NULL DEFAULT false,
+    perguntas_valor     INTEGER NOT NULL DEFAULT 0,
+    audios              INTEGER NOT NULL DEFAULT 0,
+    sem_avanco          INTEGER NOT NULL DEFAULT 0,
+    adiamentos          INTEGER NOT NULL DEFAULT 0,
+    desistencias        INTEGER NOT NULL DEFAULT 0,
+    perguntas_abertas   TEXT[] NOT NULL DEFAULT '{}',
+    duvidas             TEXT[] NOT NULL DEFAULT '{}',
+    atualizado_em       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- O andamento que passa a valer quando o primeiro balão desta resposta sair.
+ALTER TABLE respostas ADD COLUMN IF NOT EXISTS andamento JSONB;
+-- Como trabalha quem compra junto com o lead.
+ALTER TABLE leads ADD COLUMN IF NOT EXISTS vinculo_outra_pessoa TEXT
+    CHECK (vinculo_outra_pessoa IN ('clt', 'autonomo', 'informal', 'aposentado', 'servidor_publico'));
+-- Só os nomes dos sinais lidos no turno, nunca o texto do lead.
+ALTER TABLE turnos ADD COLUMN IF NOT EXISTS sinais TEXT[] NOT NULL DEFAULT '{}';
+-- Desde quando a mensagem espera a IA voltar: ela é tentada de novo por 10
+-- min e só então a conversa passa. Nulo: não espera.
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS ia_pendente_desde TIMESTAMPTZ;
+
 -- Segundos entre inicio e fim contando só das 6h às 21h de São Paulo, o
 -- horário em que o agente responde (app/guardrails.py). Todo dia da semana.
 -- STRICT: sem fim (conversa ainda sem resposta), nulo, e não zero.

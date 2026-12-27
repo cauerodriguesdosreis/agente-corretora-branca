@@ -20,6 +20,7 @@ import pytest
 from app import atendimento, repositorio, retomada
 from app.controle import Comando
 from app.eventos import Mensagem, ler_evento
+from app.andamento import CAMPOS, ETAPAS, Andamento
 from app.repositorio import (
     contato_anterior_do_lead,
     AVISO_SEM_CONTROLE,
@@ -54,14 +55,14 @@ def banco():
     with conectar(URL) as conexao:
         # Recria do zero para testar sempre o schema.sql atual.
         # CASCADE leva junto a view metricas_conversas.
-        conexao.execute("DROP TABLE IF EXISTS respostas, turnos, mensagens, conversas, leads, controle_agente CASCADE")
+        conexao.execute("DROP TABLE IF EXISTS andamentos, respostas, turnos, mensagens, conversas, leads, controle_agente CASCADE")
         aplicar_schema(conexao)
         yield conexao
 
 
 @pytest.fixture
 def conexao(banco):
-    banco.execute("TRUNCATE respostas, turnos, mensagens, conversas, leads, controle_agente")
+    banco.execute("TRUNCATE andamentos, respostas, turnos, mensagens, conversas, leads, controle_agente")
     aplicar_schema(banco)  # volta a linha do controle_agente, ligada
     return banco
 
@@ -959,6 +960,99 @@ def test_schema_atualiza_um_banco_de_antes_das_respostas(com_lead):
 
     assert contar(com_lead, "mensagens") == 1
     assert repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "resposta", ["oi"]) is not None
+
+
+# --- andamento da conversa ------------------------------------------------------------------
+
+CHEIO = Andamento(
+    etapa="v_plantao",
+    etapa_anterior="caminho",
+    explicacao_enviada=True,
+    quer="visita",
+    periodo="manha",
+    dia=date(2027, 1, 4),
+    horarios_oferecidos=("9h", "11h"),
+    horario="9h",
+    plantoes_oferecidos=("Guarapiranga", "Guido Caloi"),
+    plantao="Guarapiranga",
+    plantoes_recusados=("Interlagos",),
+    recusou_analise=True,
+    recusou_visita=True,
+    perguntas_valor=1,
+    audios=1,
+    sem_avanco=1,
+    adiamentos=2,
+    desistencias=1,
+    perguntas_abertas=("pergunta_valor",),
+    duvidas=("aceita cachorro?",),
+)
+
+
+def test_conversa_sem_andamento_esta_no_inicio(com_lead):
+    assert repositorio.ler_andamento(com_lead, TELEFONE) == Andamento()
+
+
+def test_andamento_so_vale_com_o_primeiro_balao_enviado(com_lead):
+    # Todos os campos preenchidos: coluna esquecida no SQL aparece aqui.
+    assert all(getattr(CHEIO, campo) != getattr(Andamento(), campo) for campo in CAMPOS)
+    aberta = repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "resposta", ["um", "dois"], andamento=CHEIO)
+    assert repositorio.ler_andamento(com_lead, TELEFONE) == Andamento()
+
+    registrar_envio(com_lead, TELEFONE, "ag.1", "um", aberta.id, 0)
+
+    assert repositorio.ler_andamento(com_lead, TELEFONE) == CHEIO
+
+
+def test_segundo_balao_nao_desfaz_um_andamento_mais_novo(com_lead, exemplo):
+    aberta = repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "abertura", ["um", "dois"], andamento=CHEIO)
+    registrar_envio(com_lead, TELEFONE, "ag.1", "um", aberta.id, 0)
+    do_lead(com_lead, exemplo, "lead.2")
+    nova = repositorio.abrir_resposta(
+        com_lead, TELEFONE, "lead.2", "resposta", ["três"], andamento=Andamento(etapa="renda")
+    )
+    registrar_envio(com_lead, TELEFONE, "ag.2", "três", nova.id, 0)
+
+    registrar_envio(com_lead, TELEFONE, "ag.3", "dois", aberta.id, 1)
+
+    assert repositorio.ler_andamento(com_lead, TELEFONE).etapa == "renda"
+
+
+def test_resposta_cancelada_sem_balao_nao_muda_o_andamento(com_lead):
+    aberta = repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "resposta", ["um"], andamento=CHEIO)
+    repositorio.fechar_resposta(com_lead, aberta.id, 0, repositorio.CANCELADA)
+
+    assert repositorio.ler_andamento(com_lead, TELEFONE) == Andamento()
+
+
+def test_passagem_faz_o_andamento_valer_na_hora(com_lead):
+    repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "passagem", ["ponte"], "mei", None, CHEIO)
+
+    assert repositorio.ler_andamento(com_lead, TELEFONE) == CHEIO
+
+
+@pytest.mark.parametrize("etapa", ETAPAS)
+def test_banco_aceita_toda_etapa_do_codigo(com_lead, etapa):
+    repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "passagem", ["p"], "mei", None, Andamento(etapa=etapa))
+    assert repositorio.ler_andamento(com_lead, TELEFONE).etapa == etapa
+
+
+def test_ficha_guarda_o_vinculo_de_quem_compra_junto(com_lead):
+    assert atualizar_lead(com_lead, TELEFONE, {"vinculo_outra_pessoa": "autonomo"}) == ["vinculo_outra_pessoa"]
+
+
+def test_schema_atualiza_um_banco_de_antes_do_andamento(com_lead):
+    com_lead.execute("DROP TABLE andamentos")
+    com_lead.execute("ALTER TABLE respostas DROP COLUMN andamento")
+    com_lead.execute("ALTER TABLE leads DROP COLUMN vinculo_outra_pessoa")
+    com_lead.execute("ALTER TABLE turnos DROP COLUMN sinais")
+    com_lead.execute("ALTER TABLE mensagens DROP COLUMN ia_pendente_desde")
+
+    aplicar_schema(com_lead)
+    aplicar_schema(com_lead)
+
+    aberta = repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "resposta", ["um"], andamento=CHEIO)
+    registrar_envio(com_lead, TELEFONE, "ag.1", "um", aberta.id, 0)
+    assert repositorio.ler_andamento(com_lead, TELEFONE) == CHEIO
 
 
 def test_abertura_cortada_por_um_deploy_termina_no_processo_novo(com_lead, monkeypatch):

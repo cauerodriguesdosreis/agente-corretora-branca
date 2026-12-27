@@ -13,6 +13,8 @@ import psycopg
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
+from app import andamento as andamento_modulo
+from app.andamento import Andamento
 from app.controle import Comando, Pendente
 from app.eventos import TIPO_REACAO, Mensagem
 from app.prompts import BOAS_VINDAS
@@ -453,6 +455,7 @@ CAMPOS_DO_LEAD = (
     "estagio",
     "composicao_renda",
     "vinculo",
+    "vinculo_outra_pessoa",
     "renda_bruta",
     "regiao_atual",
     "regiao_interesse",
@@ -560,7 +563,8 @@ def registrar_envio(
     CONFLICT e não muda o estado da conversa.
 
     resposta_id e posicao: marca o balão como enviado na resposta, na mesma
-    transação, para a retomada nunca ver um sem o outro.
+    transação, para a retomada nunca ver um sem o outro. O primeiro balão
+    também faz valer o andamento gravado com a resposta.
     """
     with conexao.transaction():
         conexao.execute(
@@ -576,6 +580,8 @@ def registrar_envio(
                 "UPDATE respostas SET enviados = GREATEST(enviados, %s), atualizada_em = now() WHERE id = %s",
                 (posicao + 1, resposta_id),
             )
+            if posicao == 0:
+                _aplicar_andamento(conexao, resposta_id)
 
 
 def agente_enviou_desde(
@@ -665,6 +671,7 @@ def abrir_resposta(
     baloes: list[str],
     motivo: str | None = None,
     detalhe: dict | None = None,
+    andamento: Andamento | None = None,
 ) -> Resposta | None:
     """Grava a resposta inteira antes do primeiro balão; None se não é para mandar.
 
@@ -672,23 +679,69 @@ def abrir_resposta(
     corretora já tinha assumido. Na passagem, a conversa muda de mãos na mesma
     transação: morrer entre uma coisa e outra deixaria o lead sem ponte e a
     corretora sem alerta.
+
+    andamento: como a conversa fica depois desta resposta. Vale quando o
+    primeiro balão sair (registrar_envio); na passagem, já aqui, porque ela
+    acontece mesmo que a ponte não saia.
     """
     with conexao.transaction() as transacao:
         linha = conexao.execute(
             """
-            INSERT INTO respostas (telefone, origem_id, tipo, baloes, motivo, detalhe)
-            SELECT %s, id, %s, %s, %s, %s FROM mensagens WHERE wamid = %s
+            INSERT INTO respostas (telefone, origem_id, tipo, baloes, motivo, detalhe, andamento)
+            SELECT %s, id, %s, %s, %s, %s, %s FROM mensagens WHERE wamid = %s
             ON CONFLICT DO NOTHING
             RETURNING id
             """,
-            (telefone, tipo, list(baloes), motivo, Jsonb(detalhe) if detalhe is not None else None, origem_wamid),
+            (
+                telefone,
+                tipo,
+                list(baloes),
+                motivo,
+                Jsonb(detalhe) if detalhe is not None else None,
+                Jsonb(andamento_modulo.para_json(andamento)) if andamento is not None else None,
+                origem_wamid,
+            ),
         ).fetchone()
         if linha is None:
             return None
         if tipo == PASSAGEM and not passar_para_corretora(conexao, telefone, motivo, detalhe):
             raise psycopg.Rollback(transacao)
+        if tipo == PASSAGEM:
+            _aplicar_andamento(conexao, linha[0])
         return Resposta(linha[0], telefone, tipo, tuple(baloes), motivo=motivo, detalhe=detalhe)
     return None
+
+
+def ler_andamento(conexao: psycopg.Connection, telefone: str) -> Andamento:
+    """O andamento da conversa; sem linha, o do começo."""
+    colunas = sql.SQL(", ").join(map(sql.Identifier, andamento_modulo.CAMPOS))
+    linha = conexao.execute(
+        sql.SQL("SELECT {} FROM andamentos WHERE telefone = %s").format(colunas), (telefone,)
+    ).fetchone()
+    return andamento_modulo.de_json(dict(zip(andamento_modulo.CAMPOS, linha))) if linha else Andamento()
+
+
+def _aplicar_andamento(conexao: psycopg.Connection, resposta_id: int) -> None:
+    """O andamento gravado com a resposta passa a ser o da conversa; sem ele, nada muda."""
+    telefone, dados = conexao.execute(
+        "SELECT telefone, andamento FROM respostas WHERE id = %s", (resposta_id,)
+    ).fetchone()
+    if dados is None:
+        return
+    novo = andamento_modulo.de_json(dados)
+    valores = [list(v) if isinstance(v, tuple) else v for v in (getattr(novo, c) for c in andamento_modulo.CAMPOS)]
+    colunas = [sql.Identifier(nome) for nome in andamento_modulo.CAMPOS]
+    conexao.execute(
+        sql.SQL(
+            "INSERT INTO andamentos (telefone, {colunas}) VALUES (%s, {marcas}) "
+            "ON CONFLICT (telefone) DO UPDATE SET {trocas}, atualizado_em = now()"
+        ).format(
+            colunas=sql.SQL(", ").join(colunas),
+            marcas=sql.SQL(", ").join(sql.Placeholder() * len(colunas)),
+            trocas=sql.SQL(", ").join(sql.SQL("{0} = EXCLUDED.{0}").format(c) for c in colunas),
+        ),
+        (telefone, *valores),
+    )
 
 
 def renovar_resposta(conexao: psycopg.Connection, resposta_id: int, retomadas: int) -> bool | None:

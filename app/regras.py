@@ -49,3 +49,26 @@ def motivo_da_passagem(sinal: str, modo: str, de_quem: str) -> HandoffReason | N
     if regra is None or modo not in regra.modos or de_quem not in regra.pessoas:
         return None
     return regra.motivo
+
+
+# --- contagens -----------------------------------------------------------------
+
+# Uma pergunta de valor por turno respondido. Passa na 3ª, ou na 2ª se ele já
+# recusou a análise e a visita (ADR 0003).
+VALOR_PASSA_NA = 3
+VALOR_PASSA_SE_RECUSOU_TUDO_NA = 2
+# Aguardando aprovação: no 1º áudio o agente pede para escrever; no 2º, passa.
+AUDIO_PASSA_NO = 2
+# Aguardando aprovação: turnos seguidos sem avanço. No 1º, pergunta de outro jeito.
+SEM_AVANCO_PASSA_NO = 2
+# Aguardando aprovação: quantas vezes quem adia recebe o convite para a visita.
+ADIAMENTOS_COM_CONVITE = 1
+# Aguardando aprovação: depois do convite, desistir de novo é despedida.
+DESISTENCIAS_COM_CONVITE = 1
+# Aguardando aprovação: "tanto faz" escolhe a primeira opção oferecida. Com
+# False, o agente pergunta de novo.
+TANTO_FAZ_ESCOLHE = True
+# Aguardando aprovação: por quanto tempo a mensagem espera a IA voltar antes de passar.
+MINUTOS_SEM_IA = 10
+# Aguardando aprovação: pergunta sem resposta nos dados vai no alerta.
+DUVIDA_NO_ALERTA = True

@@ -1620,3 +1620,65 @@ def test_resposta_curta_normal_sai_sem_nova_chamada(resposta):
     turno = respond(["pode ser"], history=JA_CONVERSANDO, llm=ia)
 
     assert (turno.text, turno.handoff, len(ia.chamadas)) == (resposta, None, 1)
+
+
+# --- Resposta da IA depois da lista ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "depois, resposta",
+    [
+        ("Pode juntar com amigo sim 😊\n\nConsegue me mandar por aqui mesmo?", "Pode juntar com amigo sim 😊"),
+        ("Pode juntar com amigo sim! Consegue me mandar por aqui?", "Pode juntar com amigo sim!"),
+        ("Pode juntar com amigo sim 😊 Prefere on-line ou visita?", "Pode juntar com amigo sim 😊"),
+        ("Pode juntar com amigo sim\n\nPrefere on-line ou visita?", "Pode juntar com amigo sim"),
+        ("O plantão fica na Av. Guido Caloi, 1002.", "O plantão fica na Av. Guido Caloi, 1002."),
+        ("Comprovante de endereço pode ser conta de luz, sim!", "Comprovante de endereço pode ser conta de luz, sim!"),
+    ],
+)
+def test_resposta_depois_da_lista_vai_para_antes_dela(depois, resposta):
+    lista = consultar_documentos("CLT")["lista"]
+    ia = IAFalsa(pede(("1", "consultar_documentos", CONSULTA_CLT)), f"{ABERTURA_DA_LISTA}\n{lista}\n\n{depois}")
+
+    turno = respond(["quero on-line. posso juntar com um amigo?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert turno.baloes == [resposta, f"{ABERTURA_DA_LISTA}\n{lista}", FECHAMENTO_DA_LISTA]
+    assert len(ia.chamadas) == 2
+
+
+@pytest.mark.parametrize(
+    "depois",
+    [
+        "\n\nConsegue me mandar por aqui mesmo?",
+        "\n\nPrefere a análise on-line ou marcar uma visita?",
+        "\n\nPerfeito!",
+        "\n\n... … ah ...",
+        "\n\nAssim que você",
+        # Documento inventado, grudado na lista.
+        "\nComprovante de renda do cônjuge",
+    ],
+)
+def test_pergunta_e_sobra_depois_da_lista_saem(depois):
+    lista = consultar_documentos("CLT")["lista"]
+    assert montar_lista(lista + depois, lista.splitlines()) == [f"{ABERTURA_DA_LISTA}\n{lista}", FECHAMENTO_DA_LISTA]
+
+
+def test_resposta_antes_e_depois_da_lista_num_balao_so():
+    lista = consultar_documentos("CLT")["lista"]
+    texto = f"A análise é gratuita.\n\n{lista}\n\nPode juntar com amigo sim.\n\nA análise é gratuita."
+
+    assert montar_lista(texto, lista.splitlines())[0] == "A análise é gratuita.\nPode juntar com amigo sim."
+
+
+def test_frase_que_comeca_por_um_documento_sem_lista_nao_vira_lista():
+    lista = consultar_documentos("CLT")["lista"].splitlines()
+    assert montar_lista("Comprovante de endereço pode ser conta de luz, sim!", lista) is None
+
+
+def test_trava_de_preco_vale_para_o_texto_depois_da_lista():
+    lista = consultar_documentos("CLT")["lista"]
+    ia = IAFalsa(pede(("1", "consultar_documentos", CONSULTA_CLT)), f"{lista}\n\nA parcela fica em 800 por mês.")
+
+    turno = respond(["quero on-line. quanto é a parcela?"], history=JA_CONVERSANDO, llm=ia)
+
+    assert (turno.handoff, turno.rule) == (HandoffReason.BLOCKED_DRAFT, "installment_amount")

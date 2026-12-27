@@ -53,7 +53,7 @@ from app import ferramentas, metricas, roteiro
 from app import llm as llm_modulo
 from app.ficha import dados_inequivocos
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
-from app.legibilidade import texto_quebrado, trecho_legivel
+from app.legibilidade import sem_perguntas, termina_frase, texto_quebrado, trecho_legivel
 from app.privacidade import remover_cpf
 from app.prompts import BOAS_VINDAS, CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
 from app.visita import pede_visita, so_pede_visita
@@ -725,8 +725,10 @@ def montar_lista(texto: str, documentos: Sequence[str]) -> list[str] | None:
     """Os balões da resposta com a lista de documentos; None se a IA não mandou a lista.
 
     A IA mandava a lista pela metade, sem abertura, com outra pergunta depois
-    ou no meio de texto quebrado. Dela só se aproveita o que veio antes da
-    lista e é frase inteira (a resposta a uma pergunta do lead). A abertura
+    ou no meio de texto quebrado. Dela só se aproveita o que é frase inteira
+    (a resposta a uma pergunta do lead): o que veio antes da lista e, movido
+    para lá, o que veio depois, menos as perguntas, porque o fechamento já
+    pergunta. A abertura
     dela vale, se houver; senão, entra ABERTURA_DA_LISTA. A lista é sempre a da
     ferramenta, inteira e no balão da abertura. São no máximo três balões, por
     isso não passa por separar_baloes, que juntaria a lista com outro texto.
@@ -734,11 +736,11 @@ def montar_lista(texto: str, documentos: Sequence[str]) -> list[str] | None:
     if not documentos:
         return None
     linhas = _separar_item_colado(texto.split("\n"), documentos)
-    itens = _itens_da_lista(linhas, documentos)
+    itens = [i for i in _itens_da_lista(linhas, documentos) if not _frase_sobre_documento(linhas[i], documentos)]
     nomes = [_nome_do_documento(d) for d in documentos]
     # A lista toda numa linha só ("Preciso de RG/CPF ou CNH, holerites, ...").
-    itens_na_linha = (i for i, l in enumerate(linhas) if sum(n in _dobrar(l) for n in nomes) >= 3)
-    inicio = min([*itens, *itens_na_linha], default=len(linhas))
+    itens += [i for i, l in enumerate(linhas) if sum(n in _dobrar(l) for n in nomes) >= 3]
+    inicio = min(itens, default=len(linhas))
     antes = trecho_legivel("\n".join(linhas[:inicio])).split("\n")
     legivel = [linha for linha in antes if linha and not _pedaco_de_item(linha, documentos)] or [""]
     if inicio == len(linhas) and (legivel != [""] or not any(_pedaco_de_item(l, documentos) for l in linhas)):
@@ -747,11 +749,42 @@ def montar_lista(texto: str, documentos: Sequence[str]) -> list[str] | None:
     abertura = ABERTURA_DA_LISTA
     if _ABERTURA_DA_IA.search(_dobrar(legivel[-1])):
         abertura = legivel.pop()
+    legivel += [f for f in _afirmacoes_depois(linhas, itens, documentos) if f not in legivel]
     # "Maravilha!" sozinho antes da abertura seria uma segunda abertura.
-    resposta = "\n".join(legivel)
-    if _SO_INTERJEICAO.fullmatch(" ".join(re.findall(r"[a-z]+", _dobrar(resposta)))):
+    resposta = "\n".join(linha for linha in legivel if linha)
+    if _so_interjeicao(resposta):
         resposta = ""
     return [*([resposta] if resposta else []), "\n".join([abertura, *documentos]), FECHAMENTO_DA_LISTA]
+
+
+def _afirmacoes_depois(linhas: Sequence[str], itens: Sequence[int], documentos: Sequence[str]) -> list[str]:
+    """As frases inteiras e afirmativas que a IA escreveu depois da lista."""
+    fim = max(itens, default=len(linhas))
+    # Lista com um item por balão: a linha em branco não separa a lista do resto.
+    lista_espacada = any(not linha.strip() for linha in linhas[min(itens, default=fim) : fim])
+    afirmacoes = []
+    depois_da_lista = False
+    for linha in linhas[fim + 1 :]:
+        depois_da_lista = depois_da_lista or not linha.strip()
+        frase = trecho_legivel(sem_perguntas(linha))
+        if not frase or _so_interjeicao(frase) or _pedaco_de_item(frase, documentos):
+            continue
+        # Sem ponto no fim e grudado na lista, é documento que a IA inventou.
+        if termina_frase(frase) or (depois_da_lista and not lista_espacada):
+            afirmacoes.append(frase)
+    return afirmacoes
+
+
+def _frase_sobre_documento(linha: str, documentos: Sequence[str]) -> bool:
+    """ "Comprovante de endereço pode ser conta de luz, sim!": responde ao lead, não é item da lista."""
+    dobrada = _dobrar(linha)
+    nome = max((n for d in documentos if dobrada.startswith(n := _nome_do_documento(d))), key=len, default="")
+    # "Extrato do FGTS se possuir." é o item sem a vírgula.
+    return bool(nome) and termina_frase(linha) and bool(re.match(r" (?!se\b)[a-z]+", dobrada[len(nome) :]))
+
+
+def _so_interjeicao(texto: str) -> bool:
+    return bool(_SO_INTERJEICAO.fullmatch(" ".join(re.findall(r"[a-z]+", _dobrar(texto)))))
 
 
 def _separar_item_colado(linhas: Sequence[str], documentos: Sequence[str]) -> list[str]:

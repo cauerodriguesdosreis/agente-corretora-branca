@@ -13,6 +13,9 @@ _LINHA_EM_BRANCO = re.compile(r"\n\s*\n")
 # "Ok..." e "Sim!!!" são uma palavra e um sinal, não um sinal a cada caractere.
 _PONTUACAO_DA_PALAVRA = re.compile(r"(?<=\w)[.!?]+")
 _PONTOS_SOLTOS = re.compile(r"(?<!\S)[.…]+(?!\S)")
+# Entre duas frases: depois de "!", "?" ou emoji, e de ponto só se a palavra tem
+# três letras ou mais, para "Av. Guido Caloi" não virar duas.
+_ENTRE_FRASES = re.compile(r"(?<=[!?])\s+|(?<=\w{3}[.…])\s+|(?<=[\u2600-\u27bf\ufe0f\U0001f000-\U0001faff])\s+(?=\w)")
 # Terminar numa destas é frase cortada no meio.
 _PALAVRA_DE_LIGACAO = frozenset(
     "a o as os e ou de do da dos das em no na nos nas um uma com para pra por que se seu sua voce".split()
@@ -51,6 +54,11 @@ def trecho_legivel(texto: str) -> str:
             if _frase_inteira(linha):
                 linhas.append(linha)
     return "\n".join(linhas)
+
+
+def sem_perguntas(linha: str) -> str:
+    """A linha só com as frases que não são pergunta."""
+    return " ".join(f for f in _ENTRE_FRASES.split(linha.strip()) if "?" not in f)
 
 
 def termina_frase(linha: str) -> bool:

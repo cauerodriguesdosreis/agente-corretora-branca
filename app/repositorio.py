@@ -621,8 +621,8 @@ class Resposta:
 
 
 @dataclass(frozen=True)
-class RespostaParada:
-    """Resposta aberta sem progresso, com o que as travas da retomada olham."""
+class RespostaAberta:
+    """Resposta aberta, com o que as travas da retomada olham."""
 
     resposta: Resposta
     estado: str
@@ -633,6 +633,8 @@ class RespostaParada:
     ultima_do_lead_em: datetime
     # A corretora escreveu pelo app depois da mensagem de origem.
     corretora_falou: bool
+    # Segundos desde o último progresso.
+    parada_ha: float
 
 
 @dataclass(frozen=True)
@@ -740,8 +742,8 @@ def reservar_resposta(conexao: psycopg.Connection, resposta_id: int, retomadas: 
     return cursor.rowcount > 0
 
 
-def respostas_paradas(conexao: psycopg.Connection, segundos: int) -> list[RespostaParada]:
-    """Respostas abertas sem progresso há mais de `segundos`, as mais antigas primeiro."""
+def respostas_abertas(conexao: psycopg.Connection) -> list[RespostaAberta]:
+    """Todas as respostas abertas, também as que ainda estão andando, as mais antigas primeiro."""
     linhas = conexao.execute(
         f"""
         SELECT {_COLUNAS_DA_RESPOSTA},
@@ -752,7 +754,8 @@ def respostas_paradas(conexao: psycopg.Connection, segundos: int) -> list[Respos
                EXISTS (
                    SELECT 1 FROM mensagens AS e
                    WHERE e.telefone = d.telefone AND e.autor = 'corretora' AND e.id > d.origem_id
-               )
+               ),
+               EXTRACT(EPOCH FROM now() - d.atualizada_em)::float
         FROM respostas AS d
         JOIN conversas AS c ON c.telefone = d.telefone
         CROSS JOIN LATERAL (
@@ -760,12 +763,12 @@ def respostas_paradas(conexao: psycopg.Connection, segundos: int) -> list[Respos
             WHERE m.telefone = d.telefone AND m.autor = 'lead' AND m.tipo <> %s
             ORDER BY m.id DESC LIMIT 1
         ) AS u
-        WHERE d.situacao = 'aberta' AND d.atualizada_em < now() - make_interval(secs => %s)
+        WHERE d.situacao = 'aberta'
         ORDER BY d.id
         """,
-        (TIPO_REACAO, segundos),
+        (TIPO_REACAO,),
     ).fetchall()
-    return [RespostaParada(_resposta(linha[:9]), *linha[9:]) for linha in linhas]
+    return [RespostaAberta(_resposta(linha[:9]), *linha[9:]) for linha in linhas]
 
 
 def abertura_aberta(conexao: psycopg.Connection, telefone: str, wamid: str) -> tuple[Resposta, float] | None:

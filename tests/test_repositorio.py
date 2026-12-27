@@ -823,15 +823,16 @@ def test_resposta_aberta_enviada_e_fechada(com_lead):
     registrar_envio(com_lead, TELEFONE, "ag.1", "um", aberta.id, 0)
     envelhecer(com_lead, 61)
 
-    (parada,) = repositorio.respostas_paradas(com_lead, 60)
+    (parada,) = repositorio.respostas_abertas(com_lead)
     assert parada.resposta == replace(aberta, enviados=1)
+    assert 61 <= parada.parada_ha < 120
     assert (parada.estado, parada.agente_ligado, parada.mensagem_mais_nova, parada.corretora_falou) == ("agente", True, False, False)
     assert repositorio.abertura_aberta(com_lead, TELEFONE, "lead.1") is None
     achada, parada_ha = repositorio.abertura_aberta(com_lead, TELEFONE, "outra")
     assert achada.enviados == 1 and parada_ha >= 61
 
     assert repositorio.fechar_resposta(com_lead, aberta.id, 0, "concluida") is True
-    assert repositorio.respostas_paradas(com_lead, 60) == []
+    assert repositorio.respostas_abertas(com_lead) == []
     assert repositorio.renovar_resposta(com_lead, aberta.id, 0) is None
 
 
@@ -855,7 +856,7 @@ def test_passagem_e_resposta_na_mesma_transacao(com_lead):
     assert motivo_gravado(com_lead) == ("visita_escolhida", detalhe)
     repositorio.marcar_alerta(com_lead, aberta.id)
     envelhecer(com_lead, 61)
-    (parada,) = repositorio.respostas_paradas(com_lead, 60)
+    (parada,) = repositorio.respostas_abertas(com_lead)
     assert parada.resposta.alerta_enviado and parada.estado == "corretora" and parada.resposta.detalhe == detalhe
 
 

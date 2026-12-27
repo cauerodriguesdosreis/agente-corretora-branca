@@ -23,7 +23,7 @@ from app.controle import Pendente
 from app.eventos import Mensagem
 from app.guardrails import SAO_PAULO, HandoffReason
 from app.prompts import ponte
-from app.repositorio import Manha, Registro, Resposta, RespostaParada, SemProcessamento, Situacao
+from app.repositorio import Manha, Registro, Resposta, RespostaAberta, SemProcessamento, Situacao
 
 LEAD = "+5511999998888"
 NUMERO_MASCARADO = "+55119****8888"
@@ -187,17 +187,17 @@ class BancoFalso:
         self._mudar(resposta_id, retomadas=retomadas + 1)
         return True
 
-    def respostas_paradas(self, segundos):
+    def respostas_abertas(self):
         paradas = []
         for g in self.respostas:
-            if g.situacao != "aberta" or self._parada_ha(g) <= segundos:
+            if g.situacao != "aberta":
                 continue
             da_conversa = [l for l in self.linhas if l.telefone == g.resposta.telefone]
             origem = next(i for i, l in enumerate(da_conversa) if l.wamid == g.origem)
             ultima = max(i for i, l in enumerate(da_conversa) if l.autor == "lead")
             corretora = any(l.autor == "corretora" for l in da_conversa[origem:])
             estado = self.estados[g.resposta.telefone]
-            paradas.append(RespostaParada(g.resposta, estado, self.ligado, ultima > origem, da_conversa[ultima].em, corretora))
+            paradas.append(RespostaAberta(g.resposta, estado, self.ligado, ultima > origem, da_conversa[ultima].em, corretora, self._parada_ha(g)))
         return paradas
 
     def abertura_aberta(self, telefone, wamid):

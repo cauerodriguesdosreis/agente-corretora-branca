@@ -124,6 +124,23 @@ def test_rota_aceita_evento_assinado(cliente):
     assert resposta.status_code == 200
 
 
+def test_so_evento_assinado_abre_a_janela_da_retomada(cliente, monkeypatch):
+    from app import janela, repositorio
+
+    def sem_banco(*_, **__):
+        raise AssertionError("/health não pode ir ao banco")
+
+    monkeypatch.setattr(janela, "_aberta_ate", float("-inf"))
+    with monkeypatch.context() as troca:
+        troca.setattr(repositorio, "conectar", sem_banco)
+        assert cliente.get("/health").status_code == 200
+    cliente.post("/webhook/ycloud", content=CORPO)
+    assert not janela.aberta()
+
+    cliente.post("/webhook/ycloud", content=CORPO, headers={"YCloud-Signature": assinar(CORPO)})
+    assert janela.aberta()
+
+
 def test_rota_recusa_evento_sem_assinatura(cliente):
     resposta = cliente.post("/webhook/ycloud", content=CORPO)
     assert resposta.status_code == 401

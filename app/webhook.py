@@ -8,7 +8,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Response
 
-from app import atendimento, controle, repositorio, ycloud
+from app import atendimento, controle, janela, repositorio, ycloud
 from app.controle import Comando
 from app.elegibilidade import Configuracao, Decisao, decidir, ler_configuracao, mascarar, pode_responder
 from app.eventos import TIPO_REACAO, Mensagem, ler_evento
@@ -50,6 +50,8 @@ async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTa
     segredo = segredo_do_webhook()
     if not assinatura_valida(request.headers.get("YCloud-Signature"), corpo_cru, segredo):
         raise HTTPException(status_code=401, detail="assinatura inválida")
+    # Só evento assinado: qualquer um na internet pode chamar esta rota.
+    janela.abrir(janela.ATIVIDADE_SEGUNDOS)
 
     resposta = await _tratar(corpo_cru, background_tasks)
 

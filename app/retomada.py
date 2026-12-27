@@ -1,7 +1,8 @@
 """Retomada de resposta interrompida (ADR 0009).
 
 Um deploy ou reinício no Render encerra o processo no meio do envio. Uma
-tarefa da subida (app/main.py) olha o banco a cada 30 s e:
+tarefa da subida (app/main.py) olha o banco a cada 30 s, só com a janela
+aberta (app/janela.py: depois da subida, de um evento ou de um envio), e:
 
 - termina a resposta aberta sem progresso há mais de 60 s, mandando só os
   balões que faltam e, na passagem, o alerta que não saiu;
@@ -19,14 +20,14 @@ from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
 
-from app import atendimento, repositorio
+from app import atendimento, janela, repositorio
 from app.atendimento import Alertar, Enviar
 from app.controle import JANELA_DA_RETOMADA
 from app.elegibilidade import Configuracao, ler_configuracao, mascarar, pode_responder
 from app.eventos import Mensagem
 from app.guardrails import within_service_hours
 from app.llm import ClienteLLM
-from app.repositorio import RespostaParada, SemProcessamento
+from app.repositorio import Resposta, RespostaAberta, SemProcessamento
 
 INTERVALO_SEGUNDOS = 30
 SEM_PROCESSAMENTO_MINUTOS = 2
@@ -43,10 +44,16 @@ class Baloes(str, Enum):
 
 
 async def vigiar(intervalo: float = INTERVALO_SEGUNDOS) -> None:
-    """Roda até o servidor parar. Falha de uma volta nunca impede a próxima."""
+    """Roda até o servidor parar. Falha de uma volta nunca impede a próxima.
+
+    Janela fechada, nenhuma consulta: é o que deixa o Neon suspender.
+    """
+    janela.abrir(janela.SUBIDA_SEGUNDOS)
     while True:
         # Espera antes: na subida, nada está parado há mais de 60 s por este processo.
         await asyncio.sleep(intervalo)
+        if not janela.aberta():
+            continue
         try:
             await varrer()
         except Exception as erro:
@@ -62,10 +69,17 @@ async def varrer(
 ) -> None:
     relogio = agora or atendimento._agora
     config = ler_configuracao()
-    for parada in await atendimento._banco(repositorio.respostas_paradas, atendimento.PARADA_SEGUNDOS):
-        numero = mascarar(parada.resposta.telefone)
+    for aberta in await atendimento._banco(repositorio.respostas_abertas):
+        numero = mascarar(aberta.resposta.telefone)
+        baloes = decidir(aberta, config, relogio())
+        # Adiada (desligado, noite, fora do modo) não segura a janela: o que a
+        # libera (LIGAR AGENTE, a manhã) traz um evento, que abre outra.
+        if baloes is Baloes.ENVIAR or _falta_alerta(aberta.resposta):
+            janela.abrir(janela.PENDENCIA_SEGUNDOS)
+        if aberta.parada_ha <= atendimento.PARADA_SEGUNDOS:
+            continue  # ainda andando
         try:
-            await _terminar(parada, decidir(parada, config, relogio()), enviar, alertar, numero)
+            await _terminar(aberta, baloes, enviar, alertar, numero)
         except Exception as erro:
             # A resposta continua aberta: a próxima volta tenta de novo, até MAX_RETOMADAS.
             print(f"Falha na retomada da resposta: {atendimento._resumo_do_erro(erro)} {numero}")
@@ -77,7 +91,7 @@ async def varrer(
             await _reprocessar(esquecida, llm, enviar, alertar, relogio)
 
 
-def decidir(parada: RespostaParada, config: Configuracao, momento: datetime) -> Baloes:
+def decidir(parada: RespostaAberta, config: Configuracao, momento: datetime) -> Baloes:
     """As travas da retomada, só para os balões: o alerta da passagem não espera por elas."""
     resposta = parada.resposta
     noite = not within_service_hours(momento)
@@ -107,11 +121,15 @@ def decidir(parada: RespostaParada, config: Configuracao, momento: datetime) -> 
     return Baloes.ENVIAR
 
 
+def _falta_alerta(resposta: Resposta) -> bool:
+    return resposta.tipo == repositorio.PASSAGEM and not resposta.alerta_enviado
+
+
 async def _terminar(
-    parada: RespostaParada, baloes: Baloes, enviar: Enviar | None, alertar: Alertar | None, numero: str
+    parada: RespostaAberta, baloes: Baloes, enviar: Enviar | None, alertar: Alertar | None, numero: str
 ) -> None:
     resposta = parada.resposta
-    falta_alerta = resposta.tipo == repositorio.PASSAGEM and not resposta.alerta_enviado
+    falta_alerta = _falta_alerta(resposta)
     if baloes is Baloes.ESPERAR and not falta_alerta:
         return
     if resposta.retomadas >= atendimento.MAX_RETOMADAS:

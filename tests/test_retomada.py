@@ -10,7 +10,7 @@ from datetime import timedelta
 
 import pytest
 
-from app import atendimento, repositorio, retomada, roteiro
+from app import atendimento, janela, repositorio, retomada, roteiro
 from app.agent import APRESENTACAO
 from app.guardrails import HandoffReason
 from app.llm import LimiteDoProvedor
@@ -481,6 +481,136 @@ async def test_duas_mensagens_antes_do_resto_da_abertura_sao_as_novas(mundo, ban
     assert mundo.textos == [*ABERTURA, *ponte(HandoffReason.SPECIAL_CASE)]
 
 
+# --- janela das consultas (o Neon precisa suspender) ----------------------------------------
+
+
+class Servidor:
+    """vigiar() com relógio simulado: cada espera de 30 s passa na hora."""
+
+    def __init__(self, mundo, monkeypatch):
+        self.banco = mundo.banco
+        self.segundos = 0.0
+        self.consultas = []  # quando a retomada foi ao banco
+        self.eventos = {}  # segundo -> o que acontece nele
+        monkeypatch.setattr(janela, "_relogio", lambda: self.segundos)
+        monkeypatch.setattr(janela, "_aberta_ate", float("-inf"))
+        varrer, executar = retomada.varrer, repositorio.executar
+
+        async def com_falsos():
+            await varrer(llm=mundo.ia, enviar=mundo.envio, alertar=mundo.alerta, agora=lambda: self.banco.relogio)
+
+        def contar(funcao, *args):
+            self.consultas.append(self.segundos)
+            return executar(funcao, *args)
+
+        monkeypatch.setattr(retomada, "varrer", com_falsos)
+        monkeypatch.setattr(repositorio, "executar", contar)
+        self.monkeypatch = monkeypatch
+
+    async def rodar(self, minutos):
+        fim = self.segundos + minutos * 60
+
+        async def dormir(segundos):
+            if self.segundos >= fim:
+                raise asyncio.CancelledError
+            self.segundos += segundos
+            self.banco.relogio += timedelta(seconds=segundos)
+            for quando in [q for q in self.eventos if q <= self.segundos]:
+                self.eventos.pop(quando)()
+
+        with self.monkeypatch.context() as troca:
+            troca.setattr(retomada.asyncio, "sleep", dormir)
+            with pytest.raises(asyncio.CancelledError):
+                await retomada.vigiar()
+
+    def consultas_depois_de(self, minutos):
+        return [c for c in self.consultas if c >= minutos * 60]
+
+
+@pytest.fixture
+def servidor(mundo, monkeypatch):
+    return Servidor(mundo, monkeypatch)
+
+
+def evento():
+    janela.abrir(janela.ATIVIDADE_SEGUNDOS)
+
+
+async def test_parado_so_consulta_nos_10_minutos_da_subida(servidor):
+    await servidor.rodar(minutos=24 * 60)
+
+    assert servidor.consultas and servidor.consultas_depois_de(10) == []
+
+
+async def test_evento_reabre_a_janela_por_5_minutos(servidor):
+    servidor.eventos[60 * 60] = evento
+
+    await servidor.rodar(minutos=180)
+
+    depois = servidor.consultas_depois_de(10)
+    assert depois[0] == 60 * 60 and depois[-1] == 65 * 60 - 30
+
+
+async def test_subida_durante_um_deploy_retoma_a_abertura_cortada(servidor, mundo, banco):
+    # O processo novo já está de pé quando o antigo morre, no 3º minuto dele.
+    mensagem = banco.gravar_do_lead("Oi")
+    aberta = banco.abrir_resposta(LEAD, mensagem.wamid, "abertura", ABERTURA, None, None)
+
+    def antigo_manda_dois_e_morre():
+        for i, balao in enumerate(ABERTURA[:2]):
+            banco.registrar_envio(LEAD, f"antigo{i}", balao, aberta.id, i)
+
+    banco.relogio -= timedelta(seconds=30)
+    banco._mudar(aberta.id)
+    servidor.eventos[30] = antigo_manda_dois_e_morre
+
+    await servidor.rodar(minutos=60)
+
+    assert mundo.textos == ABERTURA[2:]
+    assert mundo.situacoes() == [("abertura", "concluida")]
+    assert servidor.consultas_depois_de(10) == []
+
+
+@pytest.mark.parametrize("trava", ["desligado", "noite", "modo"])
+async def test_resposta_adiada_nao_segura_a_janela(servidor, mundo, banco, monkeypatch, trava):
+    await mundo.atender(banco.gravar_do_lead("Oi"), morre_depois_de=2)
+    servidor.consultas.clear()
+    if trava == "desligado":
+        banco.ligado = False
+    elif trava == "noite":
+        banco.relogio = DE_NOITE
+    else:
+        monkeypatch.setenv("NUMEROS_LIBERADOS", "+5511900000000")
+
+    await servidor.rodar(minutos=60)
+    assert mundo.textos == ABERTURA[:2]
+    assert servidor.consultas and servidor.consultas_depois_de(10) == []
+
+    # Liberada, sai no próximo evento.
+    banco.ligado = True
+    if trava == "noite":
+        banco.relogio = DE_DIA + timedelta(hours=21)
+    monkeypatch.setenv("NUMEROS_LIBERADOS", LEAD)
+    servidor.eventos[servidor.segundos + 30] = evento
+    await servidor.rodar(minutos=5)
+    assert mundo.textos == ABERTURA
+
+
+async def test_resposta_que_pode_sair_segura_a_janela_ate_terminar(servidor, mundo, banco):
+    # Aberta por outro processo no fim da janela: ainda não faz 60 s que parou.
+    def abre_e_morre():
+        mensagem = banco.gravar_do_lead("Oi")
+        banco.abrir_resposta(LEAD, mensagem.wamid, "abertura", ABERTURA, None, None)
+
+    servidor.eventos[570] = abre_e_morre
+
+    await servidor.rodar(minutos=60)
+
+    assert mundo.textos == ABERTURA
+    assert servidor.consultas_depois_de(10)
+    assert servidor.consultas_depois_de(14) == []
+
+
 # --- tarefa da subida ---------------------------------------------------------------------
 
 
@@ -493,6 +623,7 @@ async def test_vigia_continua_depois_de_uma_falha(monkeypatch, capsys):
             raise RuntimeError("texto que não pode ir ao log")
 
     monkeypatch.setattr(retomada, "varrer", varrer)
+    monkeypatch.setattr(janela, "_aberta_ate", float("-inf"))
     tarefa = asyncio.create_task(retomada.vigiar(intervalo=0))
     while len(voltas) < 3:
         await asyncio.sleep(0)

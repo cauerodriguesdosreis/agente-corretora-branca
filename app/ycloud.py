@@ -18,6 +18,8 @@ from dataclasses import dataclass
 
 import httpx
 
+from app import janela
+
 URL_ENVIO = "https://api.ycloud.com/v2/whatsapp/messages/sendDirectly"
 TIMEOUT_SEGUNDOS = 15
 
@@ -83,6 +85,8 @@ async def _enviar(
     para: str, conteudo: dict, transport: httpx.AsyncBaseTransport | None, remetente: str | None
 ) -> str:
     config = ler_configuracao()
+    # Antes do envio: se ele falhar, a retomada ainda precisa de janela para tentar de novo.
+    janela.abrir(janela.ATIVIDADE_SEGUNDOS)
     async with httpx.AsyncClient(timeout=TIMEOUT_SEGUNDOS, transport=transport) as cliente:
         resposta = await cliente.post(
             URL_ENVIO,

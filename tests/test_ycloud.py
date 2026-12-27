@@ -91,3 +91,18 @@ async def test_envia_modelo_com_as_variaveis_na_ordem():
             ]}],
         },
     }]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [200, 500])
+async def test_envio_abre_a_janela_da_retomada_mesmo_se_falhar(monkeypatch, status):
+    from app import janela
+
+    monkeypatch.setattr(janela, "_aberta_ate", float("-inf"))
+    transporte = httpx.MockTransport(lambda pedido: httpx.Response(status, json={"id": "x"}))
+    try:
+        await enviar_texto(LEAD, "Oie!", transport=transporte)
+    except httpx.HTTPStatusError:
+        pass
+
+    assert janela.aberta()

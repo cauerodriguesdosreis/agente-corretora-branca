@@ -144,7 +144,7 @@ def test_prompt_manda_chamar_explicar_programa_e_nao_perguntar_o_motivo():
     texto = prompt_do_sistema()
     assert "explicar_programa" in texto
     assert "Nunca pergunte o motivo" in texto
-    assert "Todo lead passa pela pergunta 5" in texto
+    assert "Todo lead que não pediu a visita passa pela pergunta 5" in texto
 
 
 
@@ -160,7 +160,8 @@ def test_visita_comeca_pela_pergunta_do_periodo():
     # Teste real: a "prefiro visitar primeiro" a IA respondeu com dois locais.
     texto = prompt_do_sistema()
     visita = texto.split("# Visita\n", 1)[1].split("\n# ", 1)[0].strip()
-    assert visita.startswith(
+    assert "Não precisa de nenhuma resposta do roteiro." in visita.split("\n1. ", 1)[0]
+    assert visita.split("\n\n", 1)[1].startswith(
         "1. Se ele ainda não disse o período, pergunte manhã, tarde ou noite, sem oferecer horário nem local."
     )
     assert "Se ele já escolheu o local, não pergunte de novo" in visita

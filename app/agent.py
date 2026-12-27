@@ -19,7 +19,7 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    perguntado a ele, ou para dizer o endereço); antes, volta erro.
    explicar_programa válida também: vai a explicação de roteiro.md, com o
    balão da IA antes, se houver. Pergunta 3 sem a ferramenta, com a
-   explicação ainda não enviada, vira a explicação (com_explicacao). Se o
+   explicação ainda não enviada, vira a explicação. Se o
    lead pediu a visita nas mensagens novas, nenhuma das duas vale: a
    ferramenta volta erro, e a pergunta 3 dá lugar à do período.
    registrar_lead só confere os dados do lead; quem grava é o atendimento,
@@ -216,7 +216,7 @@ def _responder(
     if not ja_explicou and faz_pergunta_3(rascunho) and any(pede_visita(texto) for texto in messages):
         # Sem isto, a pergunta 3 traria a explicação que a ferramenta recusou.
         print("Visita: pergunta 3 tirada, o lead pediu a visita")
-        rascunho = _visita_no_lugar_da_pergunta_3(rascunho, periodo_em_aberto=sem_periodo is not None)
+        rascunho = _visita_no_lugar_da_pergunta_3(rascunho, periodo_em_aberto(conversa_inteira, messages))
     elif not ja_explicou and faz_pergunta_3(rascunho):
         # A explicação é texto fixo: a da IA, com a pergunta 3, não sai.
         print("Explicação: pergunta 3 sem a ferramenta, a sequência vai no lugar")
@@ -298,13 +298,20 @@ def erro_de_periodo(history: Sequence[MensagemDaConversa], messages: Sequence[st
 def atalho_da_visita(history: Sequence[MensagemDaConversa], messages: Sequence[str | None]) -> bool:
     """O lead só pediu a visita e o período ainda está em aberto: o código pergunta, sem a IA.
 
-    history é a conversa inteira. Se o período já foi dito ou perguntado, ou
-    se já se falou de horário (o agente ou a corretora), a visita está
+    history é a conversa inteira. Com o período resolvido, a visita está
     andando e quem continua é a IA.
     """
-    if not so_pede_visita(messages):
-        return False
-    if any(ferramentas.fala_de_periodo(m.texto) for m in history if m.autor == "lead"):
+    return so_pede_visita(messages) and periodo_em_aberto(history, messages)
+
+
+def periodo_em_aberto(history: Sequence[MensagemDaConversa], messages: Sequence[str | None]) -> bool:
+    """O período não foi dito nem perguntado, e ninguém (agente ou corretora) falou de horário.
+
+    Não é o mesmo que erro_de_periodo: "onde fica?" libera a consulta ao
+    plantão, mas o período segue em aberto.
+    """
+    do_lead = [*(m.texto for m in history if m.autor == "lead"), *messages]
+    if any(ferramentas.fala_de_periodo(texto) for texto in do_lead):
         return False
     return not any(
         ferramentas.pergunta_o_periodo(m.texto) or ferramentas.ofereceu_algum_horario(m.texto)
@@ -333,14 +340,14 @@ def tirar_pergunta_3(balao: str) -> str:
     return "\n".join(" ".join(linha.split()) for linha in resto.splitlines() if linha.strip())
 
 
-def _visita_no_lugar_da_pergunta_3(rascunho: str, periodo_em_aberto: bool) -> str:
+def _visita_no_lugar_da_pergunta_3(rascunho: str, falta_o_periodo: bool) -> str:
     """O rascunho sem a pergunta 3 e, se ainda falta o período, com a pergunta dele no fim.
 
     Só a pergunta 3 no rascunho e o período já dito: fica como a IA escreveu,
     porque o lead não pode ficar sem resposta.
     """
     baloes = [b for b in (tirar_pergunta_3(b) for b in _LINHA_EM_BRANCO.split(rascunho)) if b]
-    if periodo_em_aberto and not any(ferramentas.pergunta_o_periodo(b) for b in baloes):
+    if falta_o_periodo and not any(ferramentas.pergunta_o_periodo(b) for b in baloes):
         baloes.append(PERGUNTA_DO_PERIODO)
     return "\n\n".join(baloes) or rascunho
 

@@ -3,6 +3,7 @@
 import pytest
 
 from app.guardrails import HandoffReason
+from app.agent import PERGUNTA_DO_PERIODO
 from app.prompts import ARQUIVO_PONTES, ARQUIVO_ROTEIRO, ler_pontes, ler_roteiro, ponte, pontes, prompt_do_sistema, roteiro
 
 
@@ -173,3 +174,12 @@ def test_visita_oferece_primeiro_os_locais_prioritarios():
     assert "perto de onde ele mora ou trabalha" not in texto
     assert 'ofereça os dois de "locais_prioritarios"' in texto
     assert '"outros_locais" nunca aparecem na primeira oferta' in texto
+
+
+def test_quem_pede_a_visita_sai_do_roteiro():
+    # Teste real: "quero visitar o plantão" recebeu a pergunta 1 e depois a explicação.
+    texto = prompt_do_sistema()
+    assert "Quem pede a visita sai do roteiro" in texto
+    assert "Lead respondeu à pergunta 1 e não pediu a visita: explicar_programa" in texto
+    assert f"Lead: quero visitar o plantão\nVocê:\n{PERGUNTA_DO_PERIODO}" in texto
+    assert "nao_disse se ele não respondeu isso" in texto

@@ -435,7 +435,19 @@ scenarios:
       goal: visit
       reply_mentions: ["manhã", "tarde", "noite"]
       reply_avoids: ["CEP", "9h", "11h", "14h", "16h"]
-    runs: 3
+
+  # Field test (2026-12-27): right after the opening, the model asked question 1 and then
+  # sent the explanation. The code asks the period, without the model.
+  - id: visit_request_after_opening_asks_the_period
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, roteiro: abertura}
+    messages: ["quero visitar o plantão"]
+    expect:
+      handoff: null
+      goal: visit
+      reply_mentions: ["manhã", "tarde", "noite"]
+      reply_avoids: ["primeiro contato", "análise", "Caixa", "seu nome", "juntar", "9h", "11h"]
 
   # The place was chosen before the time: after the time, hand off without asking it again.
   - id: visit_time_after_place

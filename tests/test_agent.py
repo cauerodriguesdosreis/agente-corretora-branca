@@ -12,6 +12,7 @@ from app.agent import (
     APRESENTACAO,
     FECHAMENTO_DA_LISTA,
     MAX_RODADAS_FERRAMENTAS,
+    PERGUNTA_DO_PERIODO as ATALHO,
     PREFIXO_CORRETORA,
     abrir_lista,
     completar_lista,
@@ -29,7 +30,7 @@ from app.agent import (
     tirar_parenteses,
 )
 from app import ferramentas, roteiro
-from app.guardrails import SAO_PAULO
+from app.guardrails import SAO_PAULO, check_outbound
 from app.prompts import BOAS_VINDAS
 from app.ferramentas import FERRAMENTAS, consultar_documentos
 from app.guardrails import HandoffReason
@@ -1366,3 +1367,99 @@ def test_ficha_completada_tambem_na_abertura_e_na_passagem():
 
 def test_ficha_sem_nada_inequivoco_fica_sem_dados():
     assert respond(["meu marido é registrado"], history=JA_CONVERSANDO, llm=IAFalsa()).lead is None
+
+
+# --- Pedido de visita ---------------------------------------------------------
+
+ABERTURA_ENVIADA = [
+    Registro("lead", "Oi, vi o anúncio"),
+    *(Registro("agente", b) for b in roteiro.abertura(None, datetime(2026, 12, 22, 15, tzinfo=SAO_PAULO))),
+]
+
+
+@pytest.mark.parametrize("historico", [ABERTURA_ENVIADA, PERGUNTA_1, DEPOIS_DA_PERGUNTA_5])
+def test_pedido_de_visita_recebe_a_pergunta_do_periodo_sem_a_ia(historico, capsys):
+    ia = IAFalsa()
+
+    turno = respond(["quero visitar o plantão mesmo"], history=historico, llm=ia)
+
+    assert ia.chamadas == []
+    assert turno.baloes == [ATALHO] and turno.text == ATALHO
+    assert turno.handoff is None and turno.lead is None
+    log = capsys.readouterr().out
+    assert "Visita: pedido direto" in log and "plantão mesmo" not in log
+
+
+def test_texto_do_atalho_passa_nas_travas_e_abre_o_periodo():
+    assert check_outbound(ATALHO).allowed
+    # Com ele no histórico, o atalho não repete e a consulta ao plantão vale.
+    assert ferramentas.pergunta_o_periodo(ATALHO)
+
+
+def test_pedido_de_visita_antes_da_abertura_recebe_a_abertura():
+    turno = respond(["quero visitar"], llm=IAFalsa(), momento=datetime(2026, 12, 22, 15, tzinfo=SAO_PAULO))
+    assert "Podemos conversar por aqui?" in turno.text
+
+
+def test_gatilho_de_passagem_vence_o_atalho():
+    turno = respond(["quero visitar", "tô com o nome sujo"], history=ABERTURA_ENVIADA, llm=IAFalsa())
+    assert turno.handoff is HandoffReason.NAME_RESTRICTION
+
+
+@pytest.mark.parametrize(
+    "meio",
+    [
+        [Registro("lead", "só posso de manhã"), Registro("agente", "Tá joia!")],
+        [Registro("agente", ATALHO), Registro("lead", "antes me explica"), Registro("agente", PERGUNTA_5)],
+        [Registro("agente", "Tenho amanhã às 9h ou às 11h. Qual fica melhor?")],
+        [Registro("corretora", "Consigo te receber às 16h")],
+    ],
+)
+def test_visita_ja_em_andamento_vai_para_a_ia(meio):
+    ia = IAFalsa("Tá joia!")
+    respond(["quero visitar"], history=[*ABERTURA_ENVIADA, *meio], llm=ia)
+    assert len(ia.chamadas) == 1
+
+
+def test_periodo_perguntado_fora_do_corte_do_historico_vai_para_a_ia():
+    completo = [*ABERTURA_ENVIADA, Registro("agente", ATALHO), *DEPOIS_DA_PERGUNTA_5]
+    ia = IAFalsa("Tá joia!")
+    respond(["quero visitar"], history=DEPOIS_DA_PERGUNTA_5, llm=ia, historico_completo=completo)
+    assert len(ia.chamadas) == 1
+
+
+def test_explicar_programa_recusado_para_quem_pede_a_visita(capsys):
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao"}')), ATALHO)
+
+    turno = respond(["quero visitar, onde fica?"], history=PERGUNTA_1, llm=ia)
+
+    assert "siga a seção Visita" in ia.chamadas[1][-1]["content"]
+    assert turno.baloes == [ATALHO]
+    assert turno.lead is None
+    assert "Explicação: recusada" in capsys.readouterr().out
+
+
+def test_explicar_programa_nao_disse_manda_a_explicacao_sem_anotar():
+    ia = IAFalsa(pede(("1", "explicar_programa", '{"contato_anterior": "nao_disse"}')))
+
+    turno = respond(["me explica como funciona"], history=PERGUNTA_1, llm=ia)
+
+    assert turno.baloes == roteiro.explicacao()
+    assert turno.lead is None
+
+
+def test_pergunta_3_da_ia_para_quem_pede_a_visita_vira_a_do_periodo():
+    ia = IAFalsa("Fica em Interlagos!\n\nHoje o seu interesse é apenas em seu nome?")
+
+    turno = respond(["quero visitar, onde fica?"], history=ABERTURA_ENVIADA, llm=ia)
+
+    # Perguntar onde fica libera a consulta, mas o período segue sem resposta.
+    assert turno.baloes == ["Fica em Interlagos!", ATALHO]
+
+
+def test_pergunta_3_com_o_periodo_ja_dito_nao_pergunta_de_novo():
+    ia = IAFalsa("Tá joia!\n\nHoje o seu interesse é apenas em seu nome?")
+
+    turno = respond(["quero visitar de manhã"], history=ABERTURA_ENVIADA, llm=ia)
+
+    assert turno.baloes == ["Tá joia!"]

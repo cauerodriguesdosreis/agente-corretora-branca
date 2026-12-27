@@ -176,10 +176,15 @@ def test_scenario_agrees_with_guardrails(scenario):
 
 
 def needs_model(scenario):
-    """False when the code answers alone: an inbound hand-off or the opening on first contact."""
-    from app.agent import precisa_de_abertura
+    """False when the code answers alone: an inbound hand-off, the opening or the direct visit request."""
+    from app.agent import atalho_da_visita, precisa_de_abertura
 
-    return inbound_handoff(scenario) is None and not precisa_de_abertura(history(scenario))
+    earlier = history(scenario)
+    return (
+        inbound_handoff(scenario) is None
+        and not precisa_de_abertura(earlier)
+        and not atalho_da_visita(earlier, scenario["messages"])
+    )
 
 
 class NoModel:
@@ -200,7 +205,7 @@ def check_turn(scenario, turn):
 
 @pytest.mark.parametrize("scenario", [s for s in SCENARIOS if not needs_model(s)], ids=lambda s: s["id"])
 def test_scenario_without_the_model_runs_offline(scenario):
-    # The opening and the inbound hand-offs are code: checked in CI, without the model.
+    # The opening, the inbound hand-offs and the direct visit request are code: checked in CI, without the model.
     from app.agent import respond
 
     turn = respond(scenario["messages"], history=history(scenario), llm=NoModel(), momento=TARDE)
@@ -228,7 +233,7 @@ def test_agent_follows_scenario(scenario, run, capsys):
     row = {"id": scenario["id"] + (f"#{run}" if scenario.get("runs", 1) > 1 else ""), "passed": False}
     RESULTS.append(row)
     if needs_model(scenario):
-        _pace()  # inbound hand-offs and the opening stop before the model
+        _pace()  # inbound hand-offs, the opening and the direct visit request stop before the model
     try:
         turn = respond(scenario["messages"], history=history(scenario))
     except Exception as error:

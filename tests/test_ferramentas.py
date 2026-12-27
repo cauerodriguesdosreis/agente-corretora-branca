@@ -682,6 +682,9 @@ def test_explicar_programa_primeiro_contato_e_contato_anterior():
         "contato_anterior": True,
         "motivo_contato_anterior": "reprovou por renda",
     }
+    # Quem não respondeu à pergunta 1 não ganha contato_anterior nem estagio.
+    assert explicar_programa("nao_disse")["registrado"] == {}
+    assert explicar_programa("não disse", "qualquer")["registrado"] == {}
     # Sem contato anterior, o motivo não entra.
     assert "motivo_contato_anterior" not in explicar_programa("nao", "qualquer")["registrado"]
     resultado = executar("explicar_programa", '{"contato_anterior": "sim"}')

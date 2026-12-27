@@ -17,8 +17,8 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    na 2ª com recusa dos caminhos); antes, o erro volta para a IA.
    consultar_horarios_plantao só vale com o período dito pelo lead (ou já
    perguntado a ele, ou para dizer o endereço); antes, volta erro. Ela
-   entrega uma etapa por vez; quem lê da conversa o que o lead já escolheu
-   é app/escolha.py.
+   entrega uma etapa por vez, e visita_escolhida só passa com o horário e o
+   plantão que o lead escolheu: quem lê isso da conversa é app/escolha.py.
    explicar_programa válida também: vai a explicação de roteiro.md, com o
    balão da IA antes, se houver. Pergunta 3 sem a ferramenta, com a
    explicação ainda não enviada, vira a explicação. Se o
@@ -83,6 +83,7 @@ _ESPACO_NO_FIM_DA_LINHA = re.compile(r"[ \t]+$", re.MULTILINE)
 # Marcador que a IA põe antes do item ("- ", "• ", "1. ", "*"): fora da comparação.
 _MARCADOR_DE_ITEM = re.compile(r"^[\s\-–•*·]*(\d+[.)]\s*)?")
 CONSULTAR_DOCUMENTOS = "consultar_documentos"
+PASSAR_PARA_CORRETORA = "passar_para_corretora"
 # Abertura do exemplo do sistema.md, para a lista não chegar ao lead sem contexto.
 ABERTURA_DA_LISTA = "Maravilha! Vou te passar o que é necessário:"
 # Única pergunta depois da lista: a IA emendava a pergunta 5 depois dela.
@@ -566,6 +567,8 @@ def _executar(chamada: Any, conversa: _Conversa) -> str:
         resultado = json.dumps({"erro": conversa.sem_periodo}, ensure_ascii=False)
     else:
         resultado = ferramentas.executar(nome, chamada.function.arguments, visita)
+        if nome == PASSAR_PARA_CORRETORA and ferramentas.VISITA in (chamada.function.arguments or "") and '"erro"' in resultado:
+            print("Passagem: visita recusada, falta escolha do lead ou não bate com ela")
     pedido = ferramentas.pedido_de_passagem(nome, resultado)
     if pedido is not None and pedido["passagem"] == ferramentas.INSISTIU_EM_VALOR:
         # A IA passava na 1ª pergunta de valor; quem conta é o código. O erro

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app import atendimento, repositorio, roteiro
+from app import atendimento, ferramentas, repositorio, roteiro
 from app.agent import APRESENTACAO
 from app.atendimento import (
     BOAS_VINDAS,
@@ -440,19 +440,22 @@ async def test_rascunho_bloqueado_nao_e_enviado_e_vai_a_ponte(banco, envio, aten
 class IAQuePassaAVisita(IAFalsa):
     def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None):
         self.chamadas.append(list(mensagens))
-        argumentos = '{"motivo": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}'
+        argumentos = '{"motivo": "visita_escolhida", "dia": "segunda-feira, 14/12", "horario": "11h", "local": "Interlagos"}'
         chamada = SimpleNamespace(id="1", type="function", function=SimpleNamespace(name="passar_para_corretora", arguments=argumentos))
         return SimpleNamespace(content=None, tool_calls=[chamada])
 
 
-async def test_visita_escolhida_grava_o_detalhe_e_manda_a_ponte(banco, envio, capsys):
-    banco.gravar_do_lead("Oi")
+async def test_visita_escolhida_grava_o_detalhe_e_manda_a_ponte(banco, envio, capsys, monkeypatch):
+    monkeypatch.setattr(ferramentas, "agora", lambda: datetime(2026, 12, 11, 10, tzinfo=SAO_PAULO))
+    banco.gravar_do_lead("Quero visitar de manhã")
+    banco.registrar_envio(LEAD, "wamid.horarios", "Tenho segunda-feira, 14/12, às 9h ou às 11h. Qual horário fica melhor?")
+    banco.gravar_do_lead("às 11h")
     banco.registrar_envio(LEAD, "wamid.antes", "Fica melhor no plantão de Campo Limpo ou no de Interlagos?")
     ia = IAQuePassaAVisita()
 
     await processar(banco.gravar_do_lead("no de Interlagos"), espera=0, llm=ia, enviar=envio, agora=lambda: DE_DIA)
 
-    detalhe = {"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}
+    detalhe = {"dia": "segunda-feira, 14/12", "horario": "11h", "local": "Interlagos"}
     assert len(ia.chamadas) == 1
     assert banco.passagens == [(LEAD, "visita_escolhida", detalhe)]
     assert [texto for _, texto in envio.enviados] == ponte(HandoffReason.VISIT_CHOSEN, detalhe)

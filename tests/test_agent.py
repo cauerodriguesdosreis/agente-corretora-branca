@@ -530,19 +530,34 @@ def test_so_o_texto_final_passa_pelo_check_outbound():
     assert turno.ferramentas == ["consultar_regioes"]
 
 
-VISITA = '{"motivo": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}'
+VISITA = '{"motivo": "visita_escolhida", "dia": "Segunda-feira, 14/12", "horario": "11h", "local": "Interlagos"}'
+OFERTA = [
+    *JA_CONVERSANDO,
+    Registro("lead", "quero visitar de manhã"),
+    Registro("agente", "Tenho segunda-feira, 14/12, às 9h ou às 11h. Qual horário fica melhor?"),
+]
 
 
-def test_passagem_valida_encerra_o_turno_sem_chamar_a_ia_de_novo():
+@pytest.fixture
+def sexta_11_12(monkeypatch):
+    monkeypatch.setattr(ferramentas, "agora", lambda: datetime(2026, 12, 11, 10, tzinfo=SAO_PAULO))
+
+
+def test_passagem_valida_encerra_o_turno_sem_chamar_a_ia_de_novo(sexta_11_12):
+    historico = [
+        *OFERTA,
+        Registro("lead", "11h"),
+        Registro("agente", "Fica melhor no plantão de Campo Limpo ou no de Interlagos?"),
+    ]
     ia = IAFalsa(pede(("1", "passar_para_corretora", VISITA), conteudo="Vou passar pra ela!"), "não deveria sair")
 
-    turno = respond(["no de Interlagos"], history=JA_CONVERSANDO, llm=ia)
+    turno = respond(["no de Interlagos"], history=historico, llm=ia)
 
     assert len(ia.chamadas) == 1
     assert turno.handoff is HandoffReason.VISIT_CHOSEN
-    assert turno.detalhe == {"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}
+    assert turno.detalhe == {"dia": "segunda-feira, 14/12", "horario": "11h", "local": "Interlagos"}
     assert turno.baloes == [
-        "Maravilha! Anotei aqui: segunda-feira, 15/12, às 11h, no plantão de Interlagos 😊",
+        "Maravilha! Anotei aqui: segunda-feira, 14/12, às 11h, no plantão de Interlagos 😊",
         "Vou passar pra Corretora Branca, e ela confirma com você por aqui.",
     ]
     assert turno.ferramentas == ["passar_para_corretora"]
@@ -728,16 +743,17 @@ def test_sem_horario_sem_preferencia_volta_erro_e_a_ia_pergunta():
     assert "falta preferencia" in json.loads(ia.chamadas[1][-1]["content"])["erro"]
 
 
-def test_visita_sem_local_volta_erro_e_a_ia_pergunta():
-    sem_local = '{"motivo": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h"}'
-    ia = IAFalsa(pede(("1", "passar_para_corretora", sem_local)), "Qual plantão fica melhor pra você?")
+def test_visita_com_local_que_o_lead_nao_escolheu_volta_erro_e_a_ia_pergunta(sexta_11_12, capsys):
+    ia = IAFalsa(pede(("1", "passar_para_corretora", VISITA)), "Qual plantão fica melhor pra você?")
 
-    turno = respond(["pode ser às 11h"], history=JA_CONVERSANDO, llm=ia)
+    turno = respond(["pode ser às 11h"], history=OFERTA, llm=ia)
 
     assert turno.handoff is None
     assert turno.baloes == ["Qual plantão fica melhor pra você?"]
     resultado = json.loads(ia.chamadas[1][-1]["content"])
-    assert "falta local" in resultado["erro"]
+    assert "ainda não escolheu o plantão" in resultado["erro"]
+    log = capsys.readouterr().out
+    assert "Passagem: visita recusada" in log and "Interlagos" not in log
 
 
 @pytest.mark.parametrize("erro", ["limite", "incompleta"])

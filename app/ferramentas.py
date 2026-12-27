@@ -23,6 +23,7 @@ from app.escolha import (
     HORARIOS_POR_PERIODO,
     NOMES_DIAS,
     EscolhaDaVisita,
+    dias_citados,
     ler_escolha,
     nome_do_dia,
     periodo_do_horario,
@@ -408,8 +409,6 @@ SEM_HORARIO = "sem_horario"
 # A preferência vai para a ponte que o lead lê: curta e numa linha só, para
 # a IA não usar o campo para escrever uma resposta inteira.
 MAX_PREFERENCIA = 60
-# "segunda-feira, 15/12", como consultar_horarios_plantao devolve, ou só "segunda".
-_DIA = re.compile(rf"({'|'.join(map(re.escape, NOMES_DIAS))}|{'|'.join(map(re.escape, DIAS_SEMANA))})(, \d{{2}}/\d{{2}})?")
 
 
 def passar_para_corretora(
@@ -418,13 +417,16 @@ def passar_para_corretora(
     horario: str | None = None,
     local: str | None = None,
     preferencia: str | None = None,
+    *,
+    visita: EscolhaDaVisita = SEM_ESCOLHA,
 ) -> dict[str, Any]:
     """Confere o pedido de passagem; quem passa a conversa e manda a ponte é o agente.
 
     Na visita, dia, horário e local vão para a mensagem-ponte que o lead lê,
-    por isso só passam se vierem da agenda: horário oferecido, local da lista
-    do plantão e dia no formato de consultar_horarios_plantao. Faltando ou
-    fora disso, o erro volta para a IA perguntar ao lead.
+    e a IA já passou um plantão que ele nunca escolheu: só valem o horário e
+    o local que o lead escolheu e um dia que o agente ofereceu (visita, lida
+    da conversa pelo código). Faltando ou diferente, o erro diz o que
+    perguntar. O que a IA deixou de mandar e já está escolhido, o código põe.
 
     Em sem_horario, a preferência do lead (dia e horário, ou a região, se
     ele recusou todos os locais) é obrigatória: a corretora acerta o horário com ela, e o lead
@@ -438,26 +440,54 @@ def passar_para_corretora(
     if chave != VISITA:
         return {"passagem": chave}
 
-    valores = {
-        "dia": _texto_opcional("dia", dia),
-        "horario": _texto_opcional("horario", horario),
-        "local": _texto_opcional("local", local),
-    }
-    faltando = [nome for nome, valor in valores.items() if not valor]
-    if faltando:
-        raise ValueError(f"para visita_escolhida falta {', '.join(faltando)}: pergunte ao lead antes de chamar de novo")
+    return {"passagem": VISITA, **_visita_conferida(visita, dia, horario, local)}
 
-    dia_ok = valores["dia"]
-    if not _DIA.fullmatch(_normalizar(dia_ok)) and not _DIA.fullmatch(dia_ok.lower()):
-        raise ValueError("dia deve vir de consultar_horarios_plantao, ex.: segunda-feira, 15/12")
-    horario_ok = next((h for h in HORARIOS_OFERECIDOS if _normalizar(h) == _normalizar(valores["horario"])), None)
-    if horario_ok is None:
-        raise ValueError(f"horario deve ser um dos oferecidos: {', '.join(HORARIOS_OFERECIDOS)}")
-    locais = _todos_os_locais(carregar_dados())
-    local_ok = next((l for l in locais if _chave_de_busca(l) == _chave_de_busca(valores["local"])), None)
-    if local_ok is None:
-        raise ValueError(f"local deve ser um plantão da agenda: {', '.join(locais)}")
-    return {"passagem": VISITA, "dia": dia_ok, "horario": horario_ok, "local": local_ok}
+
+def _visita_conferida(visita: EscolhaDaVisita, dia: Any, horario: Any, local: Any) -> dict[str, str]:
+    dia_dito = _texto_opcional("dia", dia)
+    horario_dito = _texto_opcional("horario", horario)
+    local_dito = _texto_opcional("local", local)
+    if visita.horario is None:
+        opcoes = f": {' ou '.join(visita.horarios_oferecidos)}" if visita.horarios_oferecidos else ""
+        consulte = "" if opcoes else "; se ainda não ofereceu, chame consultar_horarios_plantao"
+        raise ValueError(f"o lead ainda não escolheu o horário: pergunte só qual horário fica melhor{opcoes}{consulte}")
+    if visita.local is None:
+        raise ValueError(
+            "o lead ainda não escolheu o plantão: não escolha por ele; chame consultar_horarios_plantao "
+            "e pergunte só qual plantão fica melhor"
+        )
+    if not visita.dias:
+        raise ValueError(
+            "o dia ainda não foi dito ao lead, ou já passou: chame consultar_horarios_plantao, diga o dia "
+            "e pergunte só se pode ser nesse dia"
+        )
+    if horario_dito and not _mesmo_horario(horario_dito, visita.horario):
+        raise ValueError(f"o horário que o lead escolheu é {visita.horario}: chame de novo com ele")
+    if local_dito and _chave_de_busca(local_dito) != _chave_de_busca(visita.local):
+        raise ValueError(f"o plantão que o lead escolheu é {visita.local}: chame de novo com ele")
+    oferecidos = " ou ".join(nome_do_dia(d) for d in visita.dias)
+    ditos = [d for d in dias_citados(dia_dito, _hoje()) if d in visita.dias] if dia_dito else list(visita.dias)
+    if not ditos:
+        raise ValueError(f"o dia tem que ser um que você ofereceu: {oferecidos}")
+    if len(ditos) > 1:
+        raise ValueError(f"falta o dia: pergunte só qual dia fica melhor, {oferecidos}")
+    dados = carregar_dados()
+    linha = _linha_da_agenda(dados, ditos[0])
+    if not _tem_plantao(ditos[0], linha, periodo_do_horario(visita.horario)) or (
+        visita.local not in separar_locais(linha["local_plantao"])
+    ):
+        raise ValueError(
+            "não há esse plantão nesse dia e horário: chame consultar_horarios_plantao e ofereça o que ela devolver"
+        )
+    return {"dia": nome_do_dia(ditos[0]), "horario": visita.horario, "local": visita.local}
+
+
+def _mesmo_horario(dito: str, escolhido: str) -> bool:
+    # "11H", "11:00" e "11h00" são o mesmo horário.
+    def chave(texto: str) -> str:
+        return re.sub(r"[^0-9h]", "", _normalizar(texto).replace(":", "h")).removesuffix("00").rstrip("h")
+
+    return chave(dito) == chave(escolhido)
 
 
 INSISTIU_EM_VALOR = "insistiu_em_valor"
@@ -798,7 +828,7 @@ _FUNCOES = {
 }
 
 NOMES = frozenset(_FUNCOES)
-FERRAMENTAS_DA_VISITA = frozenset({CONSULTAR_HORARIOS})
+FERRAMENTAS_DA_VISITA = frozenset({CONSULTAR_HORARIOS, "passar_para_corretora"})
 
 FERRAMENTAS: list[dict[str, Any]] = [
     {
@@ -901,8 +931,8 @@ FERRAMENTAS: list[dict[str, Any]] = [
             "description": (
                 "Passa a conversa para a Corretora Branca e encerra a sua vez: o sistema manda ao "
                 "lead a mensagem de passagem, então não escreva nada junto. Motivos: "
-                "visita_escolhida (o lead já escolheu horário e local; dia, horario e local são "
-                "obrigatórios e vêm de consultar_horarios_plantao), insistiu_em_valor (terceira "
+                "visita_escolhida (o lead já escolheu o horário e o plantão, com as palavras "
+                "dele, e você já disse o dia; nunca escolha por ele), insistiu_em_valor (terceira "
                 "pergunta de valor), irritado (o lead se irritou) e sem_horario (nenhum horário "
                 "oferecido serviu e o lead já disse o dia e o horário que prefere, ou ele recusou todos os "
                 "locais e já disse a região; preferencia é obrigatória). Se voltar erro, pergunte ao lead o que falta."
@@ -917,11 +947,11 @@ FERRAMENTAS: list[dict[str, Any]] = [
                     },
                     "horario": {
                         "type": "string",
-                        "description": "Só na visita: o horário que o lead escolheu, como foi oferecido. Ex.: 11h.",
+                        "description": "Só na visita: o horário que o lead escolheu, como foi oferecido. Nunca escolha por ele. Ex.: 11h.",
                     },
                     "local": {
                         "type": "string",
-                        "description": "Só na visita: o nome do plantão que o lead escolheu, sem o endereço. Ex.: Interlagos.",
+                        "description": "Só na visita: o nome do plantão que o lead escolheu, sem o endereço. Nunca escolha por ele. Ex.: Interlagos.",
                     },
                     "preferencia": {
                         "type": "string",

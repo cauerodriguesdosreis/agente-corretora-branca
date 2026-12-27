@@ -2,7 +2,7 @@
 
 import json
 import shutil
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 
@@ -357,7 +357,7 @@ def test_vesperas_a_noite_passa_para_o_proximo_dia(relogio, vespera, proximo):
 def test_endereco_passa_pelas_travas_e_o_local_vale_na_visita(lugar):
     # Número da rua e CEP não podem parecer preço para o check_outbound.
     assert check_outbound(f"Perfeito, 11h então! Fica na {lugar['endereco']}").allowed
-    assert passar_para_corretora("visita_escolhida", "segunda-feira, 15/12", "11h", lugar["local"])["local"] == lugar["local"]
+    assert _visita_escolhida(local=lugar["local"])["local"] == lugar["local"]
 
 
 def test_plantao_sem_endereco_derruba_a_subida(pasta_dados):
@@ -438,6 +438,15 @@ def test_executar_nunca_levanta_excecao(nome, argumentos):
 # --- passar_para_corretora -------------------------------------------------------
 
 
+def _visita_escolhida(dia="segunda-feira, 14/12", horario="11h", local="Interlagos", escolhido=None):
+    """passar_para_corretora com o lead já tendo escolhido 11h e o local, na segunda, 14/12."""
+    from unittest.mock import patch
+
+    visita = escolhido or EscolhaDaVisita(dias=(date(2026, 12, 14),), horario="11h", local=local)
+    with patch.object(ferramentas, "agora", lambda: datetime(2026, 12, 11, 10, tzinfo=SAO_PAULO)):
+        return passar_para_corretora("visita_escolhida", dia, horario, local, visita=visita)
+
+
 @pytest.mark.parametrize("motivo", ["insistiu_em_valor", "irritado"])
 def test_passagem_sem_visita_so_precisa_do_motivo(motivo):
     assert passar_para_corretora(motivo) == {"passagem": motivo}
@@ -465,26 +474,42 @@ def test_sem_horario_sem_preferencia_volta_erro_para_a_ia(argumentos, erro):
 
 
 def test_visita_escolhida_devolve_o_que_vai_na_ponte():
-    resultado = passar_para_corretora("visita_escolhida", "segunda-feira, 15/12", "11H", "interlagos")
+    esperado = {"passagem": "visita_escolhida", "dia": "segunda-feira, 14/12", "horario": "11h", "local": "Interlagos"}
+    escolhido = EscolhaDaVisita(dias=(date(2026, 12, 14),), horario="11h", local="Interlagos")
 
-    assert resultado == {"passagem": "visita_escolhida", "dia": "segunda-feira, 15/12", "horario": "11h", "local": "Interlagos"}
+    assert _visita_escolhida("SEGUNDA-FEIRA, 14/12", "11H", "interlagos", escolhido) == esperado
+    assert _visita_escolhida("Segunda", "11:00", "Interlagos", escolhido) == esperado
+    # O lead já escolheu tudo: o que a IA esqueceu, o código põe.
+    assert _visita_escolhida(None, None, None, escolhido) == esperado
+
+
+SEGUNDA = date(2026, 12, 14)
 
 
 @pytest.mark.parametrize(
-    "argumentos, erro",
+    "argumentos, escolhido, erro",
     [
-        ({"dia": "segunda-feira, 15/12", "horario": "11h"}, "falta local"),
-        ({"dia": "segunda-feira, 15/12", "horario": "11h", "local": " "}, "falta local"),
-        ({"local": "Interlagos"}, "falta dia, horario"),
-        ({"dia": "segunda-feira, 15/12", "horario": "11h", "local": "Osasco"}, "plantão da agenda"),
-        ({"dia": "segunda-feira, 15/12", "horario": "10h", "local": "Interlagos"}, "oferecidos"),
-        ({"dia": "dia 15, R$ 200 mil", "horario": "11h", "local": "Interlagos"}, "consultar_horarios_plantao"),
+        ({}, EscolhaDaVisita(), "ainda não escolheu o horário"),
+        ({}, EscolhaDaVisita(dias=(SEGUNDA,), horarios_oferecidos=("9h", "11h")), "qual horário fica melhor: 9h ou 11h"),
+        ({}, EscolhaDaVisita(dias=(SEGUNDA,), horario="11h"), "ainda não escolheu o plantão"),
+        ({}, EscolhaDaVisita(horario="11h", local="Interlagos"), "o dia ainda não foi dito"),
+        ({"horario": "9h"}, None, "o horário que o lead escolheu é 11h"),
+        ({"local": "Guarapiranga"}, EscolhaDaVisita(dias=(SEGUNDA,), horario="11h", local="Interlagos"), "escolheu é Interlagos"),
+        ({"dia": "terça-feira, 15/12"}, None, "um que você ofereceu: segunda-feira, 14/12"),
+        ({"dia": "dia 15, R$ 200 mil"}, None, "um que você ofereceu"),
+        ({"dia": None}, EscolhaDaVisita(dias=(SEGUNDA, date(2026, 12, 15)), horario="11h", local="Interlagos"), "qual dia"),
+        # Sábado à noite não tem plantão, mesmo que a IA tenha oferecido.
+        ({"dia": None, "horario": None}, EscolhaDaVisita(dias=(date(2026, 12, 12),), horario="19h", local="Interlagos"), "não há esse"),
     ],
 )
-def test_visita_incompleta_ou_fora_da_agenda_volta_erro_para_a_ia(argumentos, erro):
-    resultado = json.loads(executar("passar_para_corretora", json.dumps({"motivo": "visita_escolhida", **argumentos})))
+def test_visita_sem_a_escolha_do_lead_volta_erro_para_a_ia(argumentos, escolhido, erro):
+    with pytest.raises(ValueError, match=erro):
+        _visita_escolhida(**argumentos, escolhido=escolhido)
 
-    assert erro in resultado["erro"]
+
+def test_a_ia_nao_manda_o_estado_da_visita():
+    argumentos = '{"motivo": "visita_escolhida", "visita": {"horario": "11h"}}'
+    assert "argumentos inválidos" in json.loads(executar("passar_para_corretora", argumentos))["erro"]
 
 
 def test_motivo_desconhecido_volta_erro():
@@ -806,8 +831,7 @@ def test_prioridade_dos_locais_segue_a_ordem_da_planilha(relogio, pasta_dados):
 
 @pytest.mark.parametrize("local", [l["local"] for l in LOCAIS])
 def test_qualquer_plantao_pedido_pelo_nome_vale_na_visita(local):
-    resultado = passar_para_corretora("visita_escolhida", "quinta-feira, 17/12", "11h", local)
-    assert resultado["local"] == local
+    assert _visita_escolhida(local=local)["local"] == local
 
 
 def test_sem_horario_aceita_a_regiao_de_quem_recusou_todos_os_locais():

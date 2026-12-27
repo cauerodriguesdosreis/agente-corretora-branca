@@ -163,8 +163,9 @@ def test_visita_comeca_pela_pergunta_do_periodo():
     visita = texto.split("# Visita\n", 1)[1].split("\n# ", 1)[0].strip()
     assert "Não precisa de nenhuma resposta do roteiro." in visita.split("\n1. ", 1)[0]
     assert visita.split("\n\n", 1)[1].startswith(
-        "1. Se ele ainda não disse o período, pergunte manhã, tarde ou noite, sem oferecer horário nem local."
+        "Uma pergunta por vez, sempre nesta ordem: período, depois horário, depois local."
     )
+    assert "Nunca ofereça horário e plantão na mesma resposta" in visita
     assert "Se ele já escolheu o local, não pergunte de novo" in visita
     assert "Lead: prefiro visitar primeiro\nVocê:\nPerfeito! Fica melhor pra você de manhã, à tarde ou à noite?" in texto
 
@@ -172,8 +173,9 @@ def test_visita_comeca_pela_pergunta_do_periodo():
 def test_visita_oferece_primeiro_os_locais_prioritarios():
     texto = prompt_do_sistema()
     assert "perto de onde ele mora ou trabalha" not in texto
-    assert 'ofereça os dois de "locais_prioritarios"' in texto
-    assert '"outros_locais" nunca aparecem na primeira oferta' in texto
+    assert 'ofereça os "locais_prioritarios"' in texto
+    assert "Se ele recusar os dois (longe, contramão, outro motivo)" in texto
+    assert "Nunca escolha por ele" in texto
 
 
 def test_quem_pede_a_visita_sai_do_roteiro():

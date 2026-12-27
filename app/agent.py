@@ -79,6 +79,9 @@ _LINHA_EM_BRANCO = re.compile(r"\n\s*\n")
 # Hífens e espaços especiais que alguns modelos usam no lugar dos comuns.
 # Trocados antes do check_outbound para a trava ver o mesmo texto que o lead.
 _TROCAS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u2009": " ", "\u202f": " "})
+# Invisíveis que alguns modelos soltam no texto (U+200B, U+2060, U+FEFF). O
+# U+200D fica: é ele que junta emojis como 👩‍💻.
+_INVISIVEIS = re.compile("[\u200b\u2060\ufeff]")
 _ESPACO_NO_FIM_DA_LINHA = re.compile(r"[ \t]+$", re.MULTILINE)
 # Marcador que a IA põe antes do item ("- ", "• ", "1. ", "*"): fora da comparação.
 _MARCADOR_DE_ITEM = re.compile(r"^[\s\-–•*·]*(\d+[.)]\s*)?")
@@ -405,8 +408,8 @@ def _passagem_pedida_pela_ia(
 
 
 def normalizar_saida(texto: str) -> str:
-    """Troca hífens e espaços especiais pelos comuns e tira espaço no fim das linhas."""
-    return _ESPACO_NO_FIM_DA_LINHA.sub("", texto.translate(_TROCAS)).strip()
+    """Tira caracteres invisíveis e espaço no fim das linhas; hífens e espaços especiais viram os comuns."""
+    return _ESPACO_NO_FIM_DA_LINHA.sub("", _INVISIVEIS.sub("", texto).translate(_TROCAS)).strip()
 
 
 def responde_a_pergunta_1(history: Sequence[MensagemDaConversa]) -> bool:

@@ -14,6 +14,7 @@ from app.llm import (
     ConfiguracaoLLM,
     LimiteDoProvedor,
     RespostaIncompleta,
+    esforco_da_leitura,
     ler_configuracao,
     ler_limite_historico,
 )
@@ -83,6 +84,21 @@ def test_reasoning_effort_vai_quando_configurado(pedidos):
     ClienteChat(config, http_client=httpx2.Client(transport=httpx2.MockTransport(responder))).completar(CHAT)
 
     assert json.loads(pedidos[0].content)["reasoning_effort"] == "medium"
+
+
+def test_esforco_da_leitura_vale_so_para_a_chamada_dela(pedidos, monkeypatch):
+    def responder(pedido):
+        pedidos.append(pedido)
+        return httpx2.Response(200, json=resposta_do_chat("Oie!"))
+
+    monkeypatch.setenv("LLM_REASONING_EFFORT_LEITURA", "medium")
+    config = ConfiguracaoLLM(CONFIG.base_url, CONFIG.api_key, CONFIG.model, reasoning_effort="low")
+    cliente = ClienteChat(config, http_client=httpx2.Client(transport=httpx2.MockTransport(responder)))
+    cliente.chamar(CHAT, esforco=esforco_da_leitura())
+    cliente.chamar(CHAT)
+
+    assert [json.loads(p.content)["reasoning_effort"] for p in pedidos] == ["medium", "low"]
+    assert esforco_da_leitura({}) is None
 
 
 def test_ferramentas_vao_como_tools_e_tool_choice_e_o_tool_call_volta(pedidos):

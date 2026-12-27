@@ -14,6 +14,7 @@ from datetime import date
 from typing import Any
 
 INICIO = "inicio"
+ABERTURA = "abertura"
 CONTATO = "contato"
 RENDA = "renda"
 VINCULO = "vinculo"
@@ -22,13 +23,12 @@ DOCUMENTOS = "documentos"
 V_PERIODO = "v_periodo"
 V_HORARIO = "v_horario"
 V_PLANTAO = "v_plantao"
-V_DIA = "v_dia"
 V_PREFERENCIA = "v_preferencia"
 ENCERRADA = "encerrada"
 # As mesmas do CHECK em db/schema.sql.
 ETAPAS = (
-    INICIO, CONTATO, RENDA, VINCULO, CAMINHO, DOCUMENTOS,
-    V_PERIODO, V_HORARIO, V_PLANTAO, V_DIA, V_PREFERENCIA, ENCERRADA,
+    INICIO, ABERTURA, CONTATO, RENDA, VINCULO, CAMINHO, DOCUMENTOS,
+    V_PERIODO, V_HORARIO, V_PLANTAO, V_PREFERENCIA, ENCERRADA,
 )  # fmt: skip
 
 
@@ -43,14 +43,20 @@ class Andamento:
     # 'analise' ou 'visita': o caminho que o lead escolheu.
     quer: str | None = None
     periodo: str | None = None
+    # O dia da oferta em vigor; dia_pedido: foi o lead quem disse.
     dia: date | None = None
+    dia_pedido: bool = False
     horarios_oferecidos: tuple[str, ...] = ()
     horario: str | None = None
     plantoes_oferecidos: tuple[str, ...] = ()
     plantao: str | None = None
     plantoes_recusados: tuple[str, ...] = ()
+    # Hora ou lugar fora da oferta, nas palavras do lead, para a passagem.
+    preferencia: str | None = None
     recusou_analise: bool = False
     recusou_visita: bool = False
+    # A última fala do agente foi um convite: "pode ser" é um pedido de visita.
+    convidou_visita: bool = False
     # Uma por turno respondido, não por mensagem.
     perguntas_valor: int = 0
     audios: int = 0

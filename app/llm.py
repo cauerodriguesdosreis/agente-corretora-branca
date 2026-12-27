@@ -13,6 +13,8 @@ Variáveis de ambiente (lidas por ler_configuracao):
 - LLM_REASONING_EFFORT (opcional): vai como reasoning_effort, para modelos
   que raciocinam antes de responder (ex.: "medium" no gpt-oss do Groq). Vazio,
   o campo nem vai: há provedor e modelo que recusam.
+- LLM_REASONING_EFFORT_LEITURA (opcional): o mesmo, só para a leitura dos
+  sinais do lead (app/leitura.py). Vazio, vale LLM_REASONING_EFFORT.
 
 Quem usa o cliente (app/agent.py) depende só de ClienteLLM, para os testes
 passarem um falso sem rede.
@@ -51,6 +53,7 @@ MAX_TENTATIVAS_EXTRAS = 3
 VARIAVEIS = ("LLM_BASE_URL", "LLM_API_KEY", "LLM_MODEL")
 VARIAVEL_HISTORICO = "LLM_MAX_HISTORY_MESSAGES"
 VARIAVEL_RACIOCINIO = "LLM_REASONING_EFFORT"
+VARIAVEL_RACIOCINIO_LEITURA = "LLM_REASONING_EFFORT_LEITURA"
 # Planos grátis limitam a entrada por requisição (8000 tokens em alguns). O
 # prompt de sistema vai sempre; o que cresce com a conversa é o histórico.
 # 30 mensagens curtas de WhatsApp cobrem a qualificação inteira (com 10, a IA
@@ -95,6 +98,7 @@ class ClienteLLM(Protocol):
         *,
         max_tokens: int = MAX_TOKENS_SAIDA,
         temperatura: float = TEMPERATURA,
+        esforco: str | None = None,
     ) -> Any:
         """Uma chamada com ferramentas; devolve a message (content e tool_calls)."""
         ...
@@ -125,6 +129,11 @@ def ler_limite_historico(ambiente: Mapping[str, str] | None = None) -> int:
     if valor < 1:
         raise RuntimeError(f"{VARIAVEL_HISTORICO} deve ser um inteiro maior que zero")
     return valor
+
+
+def esforco_da_leitura(ambiente: Mapping[str, str] | None = None) -> str | None:
+    ambiente = os.environ if ambiente is None else ambiente
+    return (ambiente.get(VARIAVEL_RACIOCINIO_LEITURA) or "").strip() or None
 
 
 def ler_configuracao(ambiente: Mapping[str, str] | None = None) -> ConfiguracaoLLM:
@@ -171,16 +180,18 @@ class ClienteChat:
         *,
         max_tokens: int = MAX_TOKENS_SAIDA,
         temperatura: float = TEMPERATURA,
+        esforco: str | None = None,
     ) -> Any:
         """Uma chamada de Chat Completions; devolve a message (texto e tool_calls).
 
         ferramentas e escolha_ferramenta vão como tools e tool_choice, no
-        formato da OpenAI. Sem ferramentas, nenhum dos dois campos vai: há
+        formato da OpenAI. esforco troca o reasoning_effort só desta chamada.
+        Sem ferramentas, nenhum dos dois campos vai: há
         provedor que recusa tools vazio.
         """
         extras: dict[str, Any] = {}
-        if self._reasoning_effort:
-            extras["reasoning_effort"] = self._reasoning_effort
+        if esforco or self._reasoning_effort:
+            extras["reasoning_effort"] = esforco or self._reasoning_effort
         if ferramentas:
             extras["tools"] = list(ferramentas)
             if escolha_ferramenta is not None:

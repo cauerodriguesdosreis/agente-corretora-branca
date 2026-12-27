@@ -22,7 +22,7 @@ import openai
 from app import andamento as etapas
 from app import regras
 from app.andamento import Andamento
-from app.llm import ClienteLLM, RespostaIncompleta
+from app.llm import ClienteLLM, RespostaIncompleta, esforco_da_leitura
 from app.privacidade import remover_cpf
 from app.prompts import prompt_da_leitura
 
@@ -75,7 +75,7 @@ MAX_VALOR_LIVRE = 120
 MAX_RENDA = 100_000
 # O raciocínio do modelo conta aqui: com os 500 da resposta, uma mensagem com
 # vários sinais sairia cortada.
-MAX_TOKENS_DA_LEITURA = 1200
+MAX_TOKENS_DA_LEITURA = 2000
 MAX_FALA_DO_AGENTE = 900
 TENTATIVAS = 2
 
@@ -115,6 +115,7 @@ FERRAMENTA = {
 
 _O_QUE_A_ETAPA_ESPERA = {
     etapas.INICIO: "primeira mensagem do lead",
+    etapas.ABERTURA: "se pode conversar por aqui",
     etapas.CONTATO: "se ele já visitou, fez análise ou é o primeiro contato",
     etapas.RENDA: "se compra sozinho ou junta renda com alguém",
     etapas.VINCULO: "se trabalha registrado ou é autônomo",
@@ -123,7 +124,6 @@ _O_QUE_A_ETAPA_ESPERA = {
     etapas.V_PERIODO: "o período da visita",
     etapas.V_HORARIO: "um dos horários oferecidos",
     etapas.V_PLANTAO: "um dos plantões oferecidos",
-    etapas.V_DIA: "se pode ser no dia proposto",
     etapas.V_PREFERENCIA: "que dia, horário ou região ele prefere",
     etapas.ENCERRADA: "nada: o agente já se despediu",
 }
@@ -208,7 +208,12 @@ def _chamar(cliente: ClienteLLM, chat: list[dict[str, str]]) -> list[Any] | None
     """Os sinais como a IA mandou; None se não veio uma chamada que dê para ler."""
     try:
         mensagem = cliente.chamar(
-            chat, [FERRAMENTA], "required", max_tokens=MAX_TOKENS_DA_LEITURA, temperatura=0
+            chat,
+            [FERRAMENTA],
+            "required",
+            max_tokens=MAX_TOKENS_DA_LEITURA,
+            temperatura=0,
+            esforco=esforco_da_leitura(),
         )
     except RespostaIncompleta:
         return None
@@ -346,5 +351,10 @@ def _sem_conflito(sinais: Sequence[Sinal], andamento: Andamento) -> tuple[Sinal,
         if oferecidos and set(oferecidos) <= {s.valor for s in negados}:
             restantes = [s for s in restantes if s not in negados]
             restantes.append(Sinal(nome, RECUSOU, negados[0].de_quem, "afirma", negados[0].trecho))
+    # Pediu outra hora em vez de escolher: os horários oferecidos não servem.
+    # Com o plantão na mesma mensagem, a preferência é de lugar.
+    preferencia = next((s for s in restantes if s.nome == "preferencia" and s.modo != "nega"), None)
+    if andamento.etapa == etapas.V_HORARIO and preferencia and not {"horario", "plantao"} & {s.nome for s in restantes}:
+        restantes.append(Sinal("horario", RECUSOU, preferencia.de_quem, "afirma", preferencia.trecho))
     com_sentido = [s for s in restantes if s.nome != NAO_ENTENDIDO]
     return tuple(com_sentido) or (Sinal(NAO_ENTENDIDO, de_quem="incerto", modo="incerto"),)

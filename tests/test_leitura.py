@@ -33,7 +33,7 @@ class IA:
         self.respostas = list(respostas)
         self.pedidos = []
 
-    def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None, *, max_tokens, temperatura):
+    def chamar(self, mensagens, ferramentas=None, escolha_ferramenta=None, *, max_tokens, temperatura, esforco):
         assert (ferramentas, escolha_ferramenta) == ([FERRAMENTA], "required")
         self.pedidos.append(mensagens)
         resposta = self.respostas.pop(0)
@@ -181,6 +181,16 @@ def test_recusar_um_por_um_todos_os_oferecidos_e_recusar():
 
     assert lidos(ler_com(IA([um, outro]), "os dois", andamento=NO_PLANTAO)) == [("plantao", "recusou")]
     assert lidos(ler_com(IA([um]), "os dois", andamento=NO_PLANTAO)) == [("plantao", "Guarapiranga")]
+
+
+def test_hora_fora_da_oferta_recusa_os_horarios_oferecidos():
+    ia = lambda: IA([bruto("preferencia", "17h", "17h")])
+
+    assert lidos(ler_com(ia(), "17h", andamento=NO_HORARIO)) == [("preferencia", "17h"), ("horario", "recusou")]
+    # Fora da pergunta do horário, ou com um horário escolhido, é só a preferência.
+    assert lidos(ler_com(ia(), "17h", andamento=NO_PLANTAO)) == [("preferencia", "17h")]
+    com_escolha = IA([bruto("horario", "9h", "9h"), bruto("preferencia", "perto do metro", "perto do metrô")])
+    assert lidos(ler_com(com_escolha, "9h, perto do metro", andamento=NO_HORARIO))[0] == ("horario", "9h")
 
 
 def test_nao_entendido_some_se_houver_outro_sinal():

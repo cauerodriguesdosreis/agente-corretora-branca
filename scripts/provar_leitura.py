@@ -108,7 +108,7 @@ def contexto(etapa: str) -> tuple[str, Andamento]:
             "Você já visitou ou fez análise de crédito, ou é o seu primeiro contato?",
             Andamento(e.CONTATO),
         ),
-        "contato:abertura": ("Podemos conversar por aqui?", Andamento(e.CONTATO)),
+        "contato:abertura": ("Podemos conversar por aqui?", Andamento(e.ABERTURA)),
         "renda": (roteiro.explicacao()[-1], Andamento(e.RENDA, explicacao_enviada=True)),
         "vinculo": ("Você trabalha registrado ou é autônomo?", Andamento(e.VINCULO, explicacao_enviada=True)),
         "caminho": (
@@ -225,11 +225,11 @@ def _bate(esperado: Esperado, sinal: Sinal) -> bool:
     return sinal.valor == esperado.valor
 
 
-def versao(modelo: str) -> str:
+def versao(modelo: str, esforco: str = "") -> str:
     """Muda se o prompt, os sinais, a conferência, as regras de passar ou o modelo mudarem: o resultado antigo não vale mais."""
     regras_de_passar = repr([(k, r.motivo, sorted(r.modos), sorted(r.pessoas)) for k, r in regras.PASSAGENS.items()])
     conferencia = Path(leitura.__file__).read_text(encoding="utf-8")
-    tudo = prompt_da_leitura() + conferencia + json.dumps(leitura.FERRAMENTA) + regras_de_passar + modelo
+    tudo = prompt_da_leitura() + conferencia + json.dumps(leitura.FERRAMENTA) + regras_de_passar + modelo + esforco
     return hashlib.sha256(tudo.encode()).hexdigest()[:12]
 
 
@@ -266,7 +266,7 @@ def provar(frase: Frase, cliente: llm.ClienteLLM) -> dict:
         "chave": frase.chave,
         "notas": notas,
         "indevida": indevida,
-        "lidos": [resumo(s) for s in lidos],
+        "lidos": [[s.nome, "" if SINAIS[s.nome] is leitura.LIVRE else s.valor, s.de_quem, s.modo] for s in lidos],
         "chamadas": consumo.chamadas,
         "entrada": consumo.tokens_entrada,
         "saida": consumo.tokens_saida,
@@ -315,7 +315,7 @@ def relatorio(frases: Sequence[Frase], prontas: dict[str, dict], detalhe: bool =
     if detalhe:
         com_erro = [(f, p) for f, p in feitas if p["indevida"] or any(nota != "ok" for _, nota in p["notas"])]
         saida += ["", "Lido nas linhas com erro:"]
-        saida += [f"  linha {f.linha}: {'; '.join(p['lidos']) or 'nada'}" for f, p in com_erro]
+        saida += [f"  linha {f.linha}: {'; '.join(resumo(Sinal(*s)) for s in p['lidos']) or 'nada'}" for f, p in com_erro]
     return "\n".join(saida), metas and not indevidas and len(feitas) == len(frases)
 
 
@@ -345,7 +345,7 @@ def main() -> int:
     except (OSError, ValueError, RuntimeError) as erro:
         print(f"Não deu para começar: {erro}")
         return 1
-    versao_atual = versao(config.model)
+    versao_atual = versao(config.model, llm.esforco_da_leitura() or config.reasoning_effort or "")
     progresso = opcoes.arquivo.with_name(opcoes.arquivo.name + ".progresso.jsonl")
     prontas = ler_progresso(progresso, versao_atual)
     faltam = [f for f in frases if f.chave not in prontas][: opcoes.limite]

@@ -3,6 +3,7 @@
 import pytest
 
 from app import alerta
+from app.guardrails import HandoffReason
 from app.alerta import MAX_VARIAVEL, alertar_corretora, ler_configuracao, motivo_do_alerta, texto_do_alerta
 
 _CONTATO_NO_BANCO = alerta._contato_no_banco
@@ -11,6 +12,7 @@ LEAD = "+5511999998888"
 EMPRESA = "+5511900001111"
 CORRETORA = "+5511988887777"
 CHIP = "+5511977776666"
+IRRITADO = "ficou irritado com o atendimento. Fale com ele assim que puder"
 
 pytestmark = pytest.mark.anyio
 
@@ -45,17 +47,13 @@ def test_texto_traz_numero_motivo_e_visita():
 
     assert LEAD in texto
     assert "https://wa.me/5511999998888" in texto
-    assert "escolheu a visita" in texto
-    assert "segunda-feira, 15/12, às 11h, no plantão de Interlagos" in texto
-    assert "Visita" not in texto_do_alerta(LEAD, "irritado")
+    assert "Motivo: quer visitar segunda-feira, 15/12, às 11h, no plantão de Interlagos. Falta você" in texto
 
 
 def test_texto_do_sem_horario_traz_a_preferencia():
     texto = texto_do_alerta(LEAD, "sem_horario", {"preferencia": "sábado de manhã"})
 
-    assert "combine a visita com o cliente" in texto
-    assert "Prefere: sábado de manhã" in texto
-    assert "Visita" not in texto
+    assert "O cliente prefere: sábado de manhã. Falta você combinar com ele" in texto
 
 
 def test_remetente_padrao_e_o_numero_da_empresa():
@@ -102,7 +100,7 @@ async def test_alerta_sai_pelo_modelo(capsys):
     assert modelo.enviados == [(
         CORRETORA,
         "alerta_passagem",
-        ["Maria Silva", LEAD, "escolheu a visita, falta confirmar: segunda-feira, 15/12, às 11h, no plantão de Interlagos"],
+        ["Maria Silva", LEAD, "quer visitar segunda-feira, 15/12, às 11h, no plantão de Interlagos. Falta você confirmar com o cliente"],
         CHIP,
     )]
     assert envio.enviados == []
@@ -124,7 +122,7 @@ async def test_sem_nome_e_preferencia_viram_variaveis_validas():
 
     (_, _, variaveis, _), = modelo.enviados
     assert variaveis[0] == "(sem nome)"
-    assert variaveis[2].endswith("Prefere: sábado à tarde")
+    assert "O cliente prefere: sábado à tarde. Falta" in variaveis[2]
     assert all("\n" not in v for v in variaveis)
 
 
@@ -156,7 +154,7 @@ async def test_nome_que_nao_le_do_banco_nao_impede_o_alerta(monkeypatch, capsys)
     await alertar_corretora(LEAD, "irritado", enviar=EnvioFalso(), enviar_modelo=modelo, ambiente=AMBIENTE)
 
     assert modelo.enviados[0][2][0] == "(sem nome)"
-    assert modelo.enviados[0][2][2] == "ficou irritado com o atendimento"
+    assert modelo.enviados[0][2][2] == IRRITADO
     log = capsys.readouterr().out
     assert "nome do lead não lido" in log
     assert "contato anterior não lido (RuntimeError)" in log
@@ -184,8 +182,20 @@ async def test_remetente_igual_ao_destinatario_nao_envia(capsys):
     assert EMPRESA not in log and LEAD not in log
 
 
-def test_alerta_de_mei_diz_mei():
-    assert motivo_do_alerta("mei") == "MEI"
+VISITA = {"dia": "segunda-feira, 28/12", "horario": "19h", "local": "Guarapiranga"}
+
+
+@pytest.mark.parametrize("motivo", [m.value for m in HandoffReason])
+def test_todo_motivo_tem_texto_completo_e_sem_ponto_no_fim(motivo):
+    texto = motivo_do_alerta(motivo, {**VISITA, "preferencia": "sábado à tarde"})
+    assert motivo in alerta.MOTIVOS
+    assert not texto.endswith(".")
+    assert "{" not in texto and "não informado" not in texto
+    assert len(texto) <= MAX_VARIAVEL
+
+
+def test_alerta_sem_o_detalhe_ainda_sai():
+    assert "quer visitar (não informado)" in motivo_do_alerta("visita_escolhida")
 
 
 async def test_contato_anterior_vai_em_toda_passagem_no_modelo_e_no_texto():
@@ -204,15 +214,16 @@ async def test_contato_anterior_vai_em_toda_passagem_no_modelo_e_no_texto():
     )
 
     assert modelo.enviados[0][2][2] == (
-        "insistiu em saber valores. Já teve contato antes: reprovou por renda com outro corretor"
+        "insistiu em saber valores e não recebeu nenhum número. Falta você explicar. "
+        "Já teve contato antes: reprovou por renda com outro corretor"
     )
     ((_, texto, _),) = envio.enviados
     assert texto.splitlines()[-1] == "Já teve contato antes: reprovou por renda com outro corretor"
 
 
 def test_contato_anterior_sem_motivo_e_sem_contato():
-    assert motivo_do_alerta("irritado", contato=(True, None)) == "ficou irritado com o atendimento. Já teve contato antes"
-    assert motivo_do_alerta("irritado", contato=(False, None)) == "ficou irritado com o atendimento"
+    assert motivo_do_alerta("irritado", contato=(True, None)) == f"{IRRITADO}. Já teve contato antes"
+    assert motivo_do_alerta("irritado", contato=(False, None)) == IRRITADO
     assert "contato" not in texto_do_alerta(LEAD, "irritado", contato=(None, "x"))
 
 
@@ -237,7 +248,7 @@ async def test_visita_e_contato_anterior_cabem_na_variavel():
 def test_contato_anterior_sem_motivo_repetido_nem_ponto_final():
     # O modelo já começa com "Motivo:" e termina com ponto.
     variavel = motivo_do_alerta("irritado", contato=(True, "reprovou por renda."))
-    assert variavel == "ficou irritado com o atendimento. Já teve contato antes: reprovou por renda"
+    assert variavel == f"{IRRITADO}. Já teve contato antes: reprovou por renda"
     assert variavel.count("Motivo") == 0 and not variavel.endswith(".")
     assert motivo_do_alerta("irritado", contato=(True, "  ")).endswith("Já teve contato antes")
 

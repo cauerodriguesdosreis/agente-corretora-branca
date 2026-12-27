@@ -21,6 +21,7 @@ vai para o log sem atrapalhar a ponte.
 
 import asyncio
 import os
+from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 
@@ -29,18 +30,19 @@ from app.elegibilidade import mascarar
 from app.elegibilidade import ler_configuracao as ler_configuracao_do_modo
 from app.ycloud import E164
 
-# O que a corretora lê em cada motivo (valores de HandoffReason).
+# O que a corretora lê em cada motivo (valores de HandoffReason): o que houve e
+# o que falta ela fazer. Sem ponto no fim, que o modelo da Meta já põe.
 MOTIVOS = {
-    "name_restriction": "restrição no nome ou dívida",
-    "special_case": "caso especial (aposentado, pensionista, servidor ou já tem imóvel)",
-    "mei": "MEI",
-    "human_request": "pediu para falar com você",
-    "documents": "mandou documentos",
-    "rascunho_bloqueado": "a IA escreveu algo travado (preço, prazo ou crédito) e a resposta não saiu",
-    "visita_escolhida": "escolheu a visita, falta confirmar",
-    "insistiu_em_valor": "insistiu em saber valores",
-    "irritado": "ficou irritado com o atendimento",
-    "sem_horario": "nenhum horário ou local oferecido serviu; combine a visita com o cliente",
+    "visita_escolhida": "quer visitar {dia}, às {horario}, no plantão de {local}. Falta você confirmar com o cliente",
+    "sem_horario": "quer visitar, mas as opções não serviram. O cliente prefere: {preferencia}. Falta você combinar com ele",
+    "documents": "mandou ou vai mandar documentos. Falta você conferir na conversa",
+    "human_request": "pediu para falar com você. Falta você responder",
+    "name_restriction": "falou de restrição no nome ou dívida. Falta você avaliar e responder",
+    "mei": "falou de MEI ou CNPJ. Falta você avaliar e responder",
+    "special_case": "é aposentado, pensionista ou servidor, ou já tem imóvel. Falta você avaliar e responder",
+    "insistiu_em_valor": "insistiu em saber valores e não recebeu nenhum número. Falta você explicar",
+    "irritado": "ficou irritado com o atendimento. Fale com ele assim que puder",
+    "rascunho_bloqueado": "perguntou algo que o Cauê não pode responder. Falta você responder",
 }
 
 # Modelo cadastrado na YCloud, na conta do remetente. Corpo:
@@ -97,13 +99,14 @@ def conferir_na_subida(ambiente: Mapping[str, str] | None = None) -> Configuraca
 def motivo_do_alerta(motivo: str, detalhe: dict[str, str] | None = None, contato: Contato = (None, None)) -> str:
     """O motivo como a corretora lê, numa linha, com a visita ou a preferência quando houver,
     e o contato anterior no fim."""
-    texto = MOTIVOS.get(motivo, motivo)
-    if detalhe and "local" in detalhe:
-        texto += f": {detalhe['dia']}, às {detalhe['horario']}, no plantão de {detalhe['local']}"
-    elif detalhe and "preferencia" in detalhe:
-        texto += f". Prefere: {detalhe['preferencia']}"
+    texto = _texto_do_motivo(motivo, detalhe)
     linha = linha_do_contato(contato)
     return f"{texto}. {linha}" if linha else texto
+
+
+def _texto_do_motivo(motivo: str, detalhe: dict[str, str] | None) -> str:
+    # Detalhe faltando não pode calar o alerta: sai o texto com a falta à vista.
+    return MOTIVOS.get(motivo, motivo).format_map(defaultdict(lambda: "(não informado)", detalhe or {}))
 
 
 def linha_do_contato(contato: Contato) -> str | None:
@@ -140,12 +143,8 @@ def texto_do_alerta(
     linhas = [
         "Passagem do agente 🔔",
         f"Lead: {telefone} (https://wa.me/{telefone.lstrip('+')})",
-        f"Motivo: {MOTIVOS.get(motivo, motivo)}",
+        f"Motivo: {_texto_do_motivo(motivo, detalhe)}",
     ]
-    if detalhe and "local" in detalhe:
-        linhas.append(f"Visita: {detalhe['dia']}, às {detalhe['horario']}, no plantão de {detalhe['local']}")
-    elif detalhe and "preferencia" in detalhe:
-        linhas.append(f"Prefere: {detalhe['preferencia']}")
     linha = linha_do_contato(contato)
     if linha:
         linhas.append(linha)

@@ -217,6 +217,10 @@ ALTER TABLE turnos ADD COLUMN IF NOT EXISTS sinais TEXT[] NOT NULL DEFAULT '{}';
 -- Desde quando a mensagem espera a IA voltar: ela é tentada de novo por 10
 -- min e só então a conversa passa. Nulo: não espera.
 ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS ia_pendente_desde TIMESTAMPTZ;
+-- Link temporário da YCloud para baixar o áudio do lead. Só existe até o áudio
+-- virar texto, ou até o agente desistir dele; aí volta a ser nulo. O áudio em si
+-- nunca é gravado.
+ALTER TABLE mensagens ADD COLUMN IF NOT EXISTS audio_link TEXT;
 
 -- Segundos entre inicio e fim contando só das 6h às 21h de São Paulo, o
 -- horário em que o agente responde (app/guardrails.py). Todo dia da semana.

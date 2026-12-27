@@ -68,6 +68,7 @@ Horário de atendimento: das 6h às 21h (São Paulo). Fora dele, o agente só en
 | O cliente pergunta o preço pela terceira vez (ou pela segunda, recusando tanto a análise quanto a visita), se irrita, ou nenhum horário ou plantão serve (o LLM chama `passar_para_corretora`) | Uma mensagem-ponte para aquele motivo | Um alerta, na hora, com o horário ou a região de preferência se nenhum servir |
 | O cliente pergunta sobre preço, entrada ou parcelas (passo 1) | O agente responde: o valor depende do que a Caixa aprovar para o perfil dele, então o primeiro passo é uma análise de crédito ou uma visita | Nada: o passo 1 é trabalho do agente, não uma passagem |
 | O LLM escreve um rascunho que quebra uma trava: preço final, desconto ou condição de pagamento com número; promessa de aprovação de crédito ou do que a Caixa libera; prazo de entrega da obra; qualquer coisa que crie expectativa contratual, como oferecer a tabela de preços | O rascunho nunca é enviado; vai a mensagem-ponte no lugar | Um alerta, na hora |
+| A IA devolve texto quebrado (reticências soltas, "Oops", mensagem sem nenhuma letra) | O texto nunca é enviado. A IA é chamada mais uma vez; se quebrar de novo, vai a mensagem-ponte | Um alerta, se quebrar duas vezes |
 
 Só as travas das diretrizes de comportamento da corretora (documento 04) bloqueiam uma resposta. Palavras como "valor", "preço" ou "parcela" nunca bloqueiam sozinhas: o agente precisa delas no passo 1 ([ADR 0003](docs/adr/0003-agent-boundary-no-prices-or-credit.md)).
 

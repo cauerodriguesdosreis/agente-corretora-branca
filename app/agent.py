@@ -33,6 +33,9 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    é o código (montar_lista): o texto legível dela antes, a abertura com a
    lista inteira da ferramenta e o fechamento.
    Antes de tudo isso, o parêntese explicativo sai (tirar_parenteses).
+   Texto quebrado ("...", "Oops", balão sem letra; app/legibilidade.py) não
+   sai: a IA é chamada mais uma vez, sem ferramentas, e, se quebrar de novo,
+   vai a ponte do rascunho bloqueado.
 3. check_outbound no texto final. Bloqueado, o texto não sai daqui: vai a
    ponte do motivo. Resultado de ferramenta nunca vai direto ao lead: só a
    resposta final da IA ou a ponte fixa.
@@ -50,12 +53,14 @@ from app import ferramentas, metricas, roteiro
 from app import llm as llm_modulo
 from app.ficha import dados_inequivocos
 from app.guardrails import SAO_PAULO, HandoffReason, check_inbound, check_outbound
-from app.legibilidade import trecho_legivel
+from app.legibilidade import texto_quebrado, trecho_legivel
 from app.privacidade import remover_cpf
 from app.prompts import BOAS_VINDAS, CAMPOS_POR_MOTIVO, ponte, prompt_do_sistema
 from app.visita import pede_visita, so_pede_visita
 
 MAX_BALOES = 3
+# Regra que vai ao log quando a IA devolve texto quebrado duas vezes.
+TEXTO_QUEBRADO = "texto_quebrado"
 # Antes da ponte, quando a passagem vem já na primeira mensagem (MEI,
 # restrição, pedido de falar com ela): fixa e fora do limite de MAX_BALOES.
 # Sem passagem, o primeiro contato recebe a abertura do roteiro.
@@ -226,14 +231,49 @@ def _responder(
     extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
     if conversa.passagem is not None:
         return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
+    dados = (conversa, messages, conversa_inteira, history or (), extras)
+    turno = _resposta_da_ia(*dados)
+    if turno is None:
+        print("Resposta: texto quebrado, a IA é chamada mais uma vez")
+        conversa.texto = _chamar_de_novo(cliente, chat)
+        # Vazia só serve antes da explicação, que é fixa; fora dela, o lead ficaria sem resposta.
+        turno = _resposta_da_ia(*dados) if conversa.texto.strip() or conversa.explicacao else None
+    if turno is None:
+        print("Resposta: texto quebrado de novo, vai a ponte")
+        turno = _passagem(HandoffReason.BLOCKED_DRAFT, history or (), rule=TEXTO_QUEBRADO, **extras)
+    return turno
+
+
+def _chamar_de_novo(cliente: llm_modulo.ClienteLLM, chat: list[dict[str, Any]]) -> str:
+    """O texto de uma nova chamada com a mesma conversa e os mesmos resultados de ferramenta.
+
+    tool_choice "none", e tool_calls que vierem mesmo assim são ignoradas: as
+    ferramentas do turno já rodaram. O texto quebrado sai da conversa, para a
+    IA não continuar dele.
+    """
+    limpo = [
+        {**m, "content": None} if m.get("tool_calls") and texto_quebrado(normalizar_saida(m["content"] or "")) else m
+        for m in chat
+    ]
+    return cliente.chamar(limpo, ferramentas.FERRAMENTAS, "none").content or ""
+
+
+def _resposta_da_ia(
+    conversa: "_Conversa",
+    messages: Sequence[str],
+    conversa_inteira: Sequence[MensagemDaConversa],
+    history: Sequence[MensagemDaConversa],
+    extras: dict[str, Any],
+) -> Turno | None:
+    """O texto da IA pelas regras de saída; None se está quebrado e não pode ir ao lead."""
     if conversa.explicacao:
-        return _explicacao(conversa.texto, history or (), extras)
+        return _explicacao(conversa.texto, history, extras)
     rascunho = normalizar_saida(conversa.texto)
-    if not ja_explicou and faz_pergunta_3(rascunho) and any(pede_visita(texto) for texto in messages):
+    if not conversa.ja_explicou and faz_pergunta_3(rascunho) and any(pede_visita(texto) for texto in messages):
         # Sem isto, a pergunta 3 traria a explicação que a ferramenta recusou.
         print("Visita: pergunta 3 tirada, o lead pediu a visita")
         rascunho = _visita_no_lugar_da_pergunta_3(rascunho, periodo_em_aberto(conversa_inteira, messages))
-    elif not ja_explicou and faz_pergunta_3(rascunho):
+    elif not conversa.ja_explicou and faz_pergunta_3(rascunho):
         # A explicação é texto fixo: a da IA, com a pergunta 3, não sai.
         print("Explicação: pergunta 3 sem a ferramenta, a sequência vai no lugar")
         baloes = roteiro.explicacao()
@@ -249,23 +289,34 @@ def _responder(
         print("Documentos: mensagem da lista montada pelo código")
         rascunho = "\n\n".join(baloes)
 
+    # Depois da lista: o que montar_lista já limpou não conta.
+    if _quebrado(conversa.texto, rascunho):
+        return None
+
     verificacao = check_outbound(rascunho)
     if not verificacao.allowed:
-        return _passagem(HandoffReason.BLOCKED_DRAFT, history or (), rule=verificacao.rule, **extras)
+        return _passagem(HandoffReason.BLOCKED_DRAFT, history, rule=verificacao.rule, **extras)
 
     if baloes is None:
         baloes = separar_baloes(rascunho)
     return Turno(text="\n\n".join(baloes), baloes=baloes, **extras)
 
 
-def _explicacao(texto: str, history: Sequence[MensagemDaConversa], extras: dict[str, Any]) -> Turno:
+def _quebrado(original: str, limpo: str) -> bool:
+    """O texto pronto para sair está quebrado, ou só tinha caracteres invisíveis."""
+    return texto_quebrado(limpo) or (bool(original.strip()) and not limpo)
+
+
+def _explicacao(texto: str, history: Sequence[MensagemDaConversa], extras: dict[str, Any]) -> Turno | None:
     """Balão da IA (resposta a uma pergunta do lead), se houver, e a explicação fixa.
 
     O balão passa pelas mesmas regras de qualquer resposta: sem parêntese,
     sem a pergunta 3 (que já fecha a explicação) e pelo check_outbound;
-    bloqueado, vai a ponte do rascunho bloqueado.
+    bloqueado, vai a ponte do rascunho bloqueado. None se está quebrado.
     """
     previa = tirar_parenteses(normalizar_saida(texto))
+    if _quebrado(texto, previa):
+        return None
     antes = [b for b in (tirar_pergunta_3(b) for b in separar_baloes(previa)) if b]
     verificacao = check_outbound("\n\n".join(antes))
     if not verificacao.allowed:

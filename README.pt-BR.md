@@ -8,7 +8,7 @@ Um agente de WhatsApp que atende e qualifica leads da **Branca Imóveis**, corre
 
 ## Destaques
 
-- **Avaliação do agente (evals):** 49 conversas sintéticas em [`evals/scenarios.yaml`](evals/scenarios.yaml). O CI confere todas contra os guardrails e roda as 12 que não precisam do modelo; as outras 37 rodam contra o modelo real quando há uma chave de API configurada.
+- **Avaliação do agente (evals):** 51 conversas sintéticas em [`evals/scenarios.yaml`](evals/scenarios.yaml). O CI confere todas contra os guardrails e roda as 12 que não precisam do modelo; as outras 39 rodam contra o modelo real quando há uma chave de API configurada.
 - **Guardrails fora do LLM:** regras em Python puro, em [`app/guardrails.py`](app/guardrails.py), conferem a mensagem do lead antes de o modelo ser chamado e o rascunho do modelo antes do envio.
 - **Métricas por turno e por conversa:** tokens, latência do modelo, ferramentas, resultado e custo estimado de cada turno, somados por conversa em uma view SQL ([`app/metricas.py`](app/metricas.py), [`db/schema.sql`](db/schema.sql)).
 - **Uso de ferramentas (tool calling):** seis ferramentas em [`app/ferramentas.py`](app/ferramentas.py) para consultar regiões, documentos e horários de visita, enviar a explicação do programa, registrar os dados do lead e passar a conversa para a corretora. O código valida os argumentos de cada chamada.

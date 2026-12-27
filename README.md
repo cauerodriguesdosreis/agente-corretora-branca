@@ -8,7 +8,7 @@ A WhatsApp agent that answers and qualifies leads for **Branca Imóveis**, a rea
 
 ## Highlights
 
-- **Agent evals:** 49 synthetic conversations in [`evals/scenarios.yaml`](evals/scenarios.yaml). CI checks them all against the guardrails and runs the 12 that need no model; the other 37 run against the real model when an API key is set.
+- **Agent evals:** 51 synthetic conversations in [`evals/scenarios.yaml`](evals/scenarios.yaml). CI checks them all against the guardrails and runs the 12 that need no model; the other 39 run against the real model when an API key is set.
 - **Guardrails outside the LLM:** plain Python rules in [`app/guardrails.py`](app/guardrails.py) check the lead's message before the model is called and the model's draft before it is sent.
 - **Metrics per turn and per conversation:** tokens, model latency, tools, outcome and estimated cost for each turn, added up per conversation in a SQL view ([`app/metricas.py`](app/metricas.py), [`db/schema.sql`](db/schema.sql)).
 - **Tool calling:** six tools in [`app/ferramentas.py`](app/ferramentas.py) to look up regions, documents and visit times, send the program explanation, record lead data and hand off to the broker. The code validates the arguments of every call.

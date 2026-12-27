@@ -1,0 +1,6 @@
+- A Corretora Branca trabalha só com venda pelo Minha Casa Minha Vida, com financiamento da Caixa. Aluguel ela não faz.
+- Quem analisa e aprova o financiamento é a Caixa. A análise é on-line, com retorno em até 24h.
+- Antes ou depois da análise, dá pra conhecer a Corretora Branca pessoalmente no plantão.
+- Dá pra juntar renda com qualquer pessoa, até amigo, sem ser da família. Cada uma manda os documentos dela.
+- Quem trabalha registrado, por conta própria, por aplicativo ou com bico pode fazer a análise.
+- Metragem, planta, torre e andar a Corretora Branca mostra pessoalmente, na visita.

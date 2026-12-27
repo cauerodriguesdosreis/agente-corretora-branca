@@ -2,6 +2,9 @@
 
 - sistema.md: prompt de sistema da IA.
 - leitura.md: prompt da leitura (app/leitura.py), que define cada sinal do lead.
+- resposta.md: prompt da redação (app/redacao.py), o pouco que a IA escreve.
+- revisao.md: prompt da revisão do que ela escreveu.
+- fatos.md: o que ela pode afirmar além do roteiro e das planilhas.
 - pontes.md: mensagens-ponte da passagem para a corretora (ADR 0005), uma
   por motivo. Texto fixo, nunca da IA.
 - textos.md: perguntas, respostas e acolhidas fixas, uma por bloco (montadas em
@@ -31,6 +34,9 @@ BOAS_VINDAS = (
 
 ARQUIVO_SISTEMA = Path(__file__).with_name("sistema.md")
 ARQUIVO_LEITURA = Path(__file__).with_name("leitura.md")
+ARQUIVO_RESPOSTA = Path(__file__).with_name("resposta.md")
+ARQUIVO_REVISAO = Path(__file__).with_name("revisao.md")
+ARQUIVO_FATOS = Path(__file__).with_name("fatos.md")
 ARQUIVO_PONTES = Path(__file__).with_name("pontes.md")
 ARQUIVO_TEXTOS = Path(__file__).with_name("textos.md")
 ARQUIVO_ROTEIRO = Path(__file__).with_name("roteiro.md")
@@ -59,11 +65,36 @@ def prompt_do_sistema() -> str:
     return texto
 
 
+def _ler(arquivo: Path) -> str:
+    texto = arquivo.read_text(encoding="utf-8").strip()
+    if not texto:
+        raise RuntimeError(f"{arquivo.name} está vazio")
+    return texto
+
+
 @cache
 def prompt_da_leitura() -> str:
-    texto = ARQUIVO_LEITURA.read_text(encoding="utf-8").strip()
-    if not texto:
-        raise RuntimeError(f"{ARQUIVO_LEITURA.name} está vazio")
+    return _ler(ARQUIVO_LEITURA)
+
+
+@cache
+def prompt_da_resposta() -> str:
+    return _ler(ARQUIVO_RESPOSTA)
+
+
+@cache
+def prompt_da_revisao() -> str:
+    return _ler(ARQUIVO_REVISAO)
+
+
+@cache
+def fatos() -> str:
+    """O que a IA pode afirmar. Fato que quebra uma trava derruba a subida."""
+    texto = _ler(ARQUIVO_FATOS)
+    for linha in texto.splitlines():
+        verificacao = check_outbound(linha)
+        if not verificacao.allowed:
+            raise RuntimeError(f"{ARQUIVO_FATOS.name} quebra a trava {verificacao.rule}")
     return texto
 
 

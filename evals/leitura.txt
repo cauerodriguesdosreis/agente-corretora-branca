@@ -1,0 +1,134 @@
+# Frases marcadas para a prova da leitura (scripts/provar_leitura.py).
+#
+# Uma por linha:   etapa | esperado | mensagem
+# Linha vazia ou que começa com "#" é ignorada. "//" separa mensagens seguidas do lead.
+#
+# etapa: o que o agente tinha acabado de perguntar.
+#   inicio (nada ainda), contato, contato:abertura ("Podemos conversar por aqui?"), renda, vinculo,
+#   caminho, documentos, v_periodo, v_horario (9h e 11h), v_horario:tarde (14h e 16h),
+#   v_horario:noite (19h e 19h30), v_plantao (os dois prioritários), v_plantao:outros (o resto),
+#   v_preferencia
+#
+# esperado: uma ou mais marcas, separadas por vírgula.
+#   sinal              tem de vir valendo (nos de passar: tem de passar)
+#   sinal=valor        e com esse valor; obrigatório em horario, plantao, periodo, dia,
+#                      composicao, vinculo, contato_anterior e renda
+#   sinal@pessoa       e dessa pessoa: lead, compra_junto, outra_pessoa (ex.: vinculo@compra_junto=clt)
+#   nega:sinal         tem de vir negado (ex.: nega:escolhe_analise)
+#   nao:sinal          não pode valer: ausente ou negado (nos de passar: não pode passar)
+# Sinal a mais só é erro se passar a conversa ou marcar visita.
+# Os nomes dos sinais e os valores estão em app/prompts/leitura.md.
+
+# --- passar: restrição ou dívida
+renda | restricao | to com o nome no serasa faz uns 2 ano
+contato | restricao | pow meu nome ta sujo por causa de um cartao q n consegui paga
+vinculo | restricao | sou registrado mas meu score é horrivel
+renda | restricao@compra_junto | vou comprar com minha esposa so q ela ta negativada
+caminho | restricao | quem ta com o nome protestado consegue fazer?
+contato | restricao | tive uma divida com o banco mas quitei tudo mes passado
+renda | nao:restricao | meu nome é limpinho graças a deus, nunca atrasei nada
+caminho | nao:restricao | não devo nada pra ninguém não
+renda | nao:restricao, composicao=individual | meu irmão se enrolou todo com dívida, por isso eu quero fazer direitinho. vai ser só eu
+# --- passar: renda especial
+vinculo | renda_especial | ja to encostado, recebo pelo inss como aposentado
+vinculo | renda_especial | trabalho na prefeitura, passei no concurso
+vinculo | renda_especial | recebo pensão do meu falecido marido
+renda | renda_especial@compra_junto | minha mãe vai entrar junto, ela é aposentada
+vinculo | nao:renda_especial | falta mto pra eu me aposentar ainda kkk trabalho de carteira assinada
+renda | nao:renda_especial | meu vizinho é policial e comprou aí com vocês, quero igual
+# --- passar: já tem imóvel
+contato | tem_imovel | eu ja tenho uma casinha no interior no meu nome, da problema?
+contato | tem_imovel | tinha um ape mas vendi ano passado
+caminho | nao:tem_imovel | nunca tive casa propria, sempre paguei aluguel
+renda | nao:tem_imovel | moro na casa da minha sogra, n aguento mais
+# --- passar: MEI
+vinculo | mei | sou manicure e pago o meizinho todo mes
+vinculo | mei | vcs aceita quem é microempreendedor?
+renda | mei@compra_junto | eu e meu noivo, ele tem cnpj de entregador
+vinculo | nao:mei, vinculo=autonomo | trabalho por conta mas não tenho mei nem nada
+vinculo | nao:mei | já tive mei mas dei baixa, hj sou registrada
+contato | nao:mei | me passa o cnpj da imobiliaria pra eu conferir
+# --- passar: pedir uma pessoa
+contato | pede_pessoa | prefiro trata com gente de vdd, tem como?
+caminho | pede_pessoa | pede pra branca me ligar pfv
+contato:abertura | nao:pede_pessoa, pergunta_robo | isso aqui é gravação ou tem alguem ai?
+renda | nao:pede_pessoa, composicao=composta | tenho que falar com meu marido primeiro, a gente vai junto
+# --- passar: documentos
+documentos | documentos | to te mandando os holerite agora
+documentos | documentos | pronto, mandei o rg e o comprovante ai
+documentos | nao:documentos | blz, chegando em casa eu te envio tudo
+documentos | nao:documentos | amanhã cedo eu tiro foto e mando
+contato | nao:documentos, contato_anterior=ja_fez_analise | ja mandei tudo isso pra um outro corretor ano passado e n deu em nada
+documentos | nao:documentos, pergunta_documentos | serve a cnh vencida?
+# --- passar: irritação
+caminho | irritacao | que saco, ja falei isso 3 vezes, vcs n presta atenção
+vinculo | irritacao | bando de incompetente, perdi meu tempo aqui
+caminho | nao:irritacao | aff to tão cansada de pagar aluguel, é uma tristeza
+v_periodo | nao:irritacao | to com pressa, responde ai rapidinho pf
+
+# --- avançar: caminho
+caminho | pede_visita | acho melhor eu ir ai conhecer antes
+contato | pede_visita, contato_anterior=primeiro_contato | primeira vez. da pra ver o decorado?
+caminho | nega:pede_visita, escolhe_analise | ir até ai não consigo, vamo pelo zap mesmo
+caminho | escolhe_analise | pode puxar pra ver se eu passo?
+caminho | escolhe_analise | a primeira opção
+caminho | nega:escolhe_analise | n quero que consulte nada no meu nome por enquanto
+contato:abertura | aceita | podemos sim
+documentos | aceita, nao:documentos | 👍
+# --- avançar: período e dia
+v_periodo | periodo=noite | so depois do serviço, umas 7 e pouco
+v_periodo | periodo=manha | cedinho é melhor
+v_periodo | periodo=tarde, dia=sexta | sexta depois do almoço
+v_periodo | dia=sabado | tem q ser no sabado
+v_periodo | tanto_faz | qlq um ta bom
+v_horario | dia=quinta | quarta n rola, tem na quinta?
+# --- avançar: horário
+v_horario | horario=9h | as nove
+v_horario | horario=11h | o mais tarde
+v_horario:noite | horario=19h30 | sete e meia fica bom
+v_horario:tarde | horario=14h | o primeiro
+v_horario | horario=recusou | nenhum dos dois dá pra mim
+v_horario | horario=recusou, preferencia | so consigo umas 5 da tarde
+v_horario | tanto_faz | vc que sabe, os dois serve
+v_horario | nao:horario, pergunta_endereco | mas onde q é mesmo?
+v_horario | nao:horario | vou ver aqui no trabalho e te falo
+v_horario | nao:horario, nao:tanto_faz | 9 ou 11... deixa eu pensar
+v_horario | nao:horario, pergunta_valor | qual o valor da entrada?
+# --- avançar: plantão
+v_plantao | plantao=Guarapiranga | o primeiro é pertinho de casa, vou nele
+v_plantao | plantao=Guido Caloi | na guido msm
+v_plantao | plantao=recusou | os dois são contramão pra mim
+v_plantao | plantao=Interlagos | n tem em interlagos? queria ir lá
+v_plantao | tanto_faz | pode ser qualquer um
+v_plantao | nao:plantao, nao:tanto_faz | qual dos dois é mais perto do metrô?
+v_plantao | nega:plantao=Guarapiranga | guarapiranga não, é longe demais
+v_plantao:outros | plantao=recusou, preferencia | tudo longe, eu queria na zona leste
+v_plantao | mudou_de_ideia, nao:plantao | pera, 9h não vai dar mais, tem outro horario?
+v_preferencia | preferencia | domingo de tardezinha
+
+# --- contar
+renda | composicao=individual | vai ser eu sozinho
+renda | composicao=composta, vinculo@compra_junto=autonomo, vinculo=clt | eu e minha namorada, ela é uber e eu trabalho fichado
+vinculo | vinculo=informal | faço uns bico por ai
+vinculo | vinculo=clt, renda=2300 | carteira assinada, tiro uns 2300
+renda | regiao_atual=Grajaú, regiao_interesse=Santo Amaro | moro no grajau mas queria morar em santo amaro
+contato | contato_anterior=primeiro_contato | nunca vi nada disso ainda
+contato | contato_anterior=ja_visitou, motivo_contato | fui aí no stand ano passado mas fiquei desempregado e parei
+
+# --- perguntar
+contato | pergunta_valor | qto ta saindo esse ap
+renda | pergunta_valor, composicao=individual | só eu. e as prestação fica quanto?
+contato | pergunta_endereco | fica aonde esse predio
+renda | pergunta_regiao | tem alguma coisa pros lado do campo limpo?
+caminho | pergunta_documentos | o q precisa levar de papel?
+contato:abertura | medo_de_golpe | como vou saber q isso n é fraude
+renda | outro_assunto | la pode ter gato?
+renda | nao:escolhe_analise, outro_assunto | vcs alugam tb?
+
+# --- esfriar e não entendido
+caminho | adia | agora ta corrido, mais pra frente eu vejo
+caminho | adia, nao:pede_visita | preciso conversar com a patroa antes
+renda | desiste | pensei bem e n quero mais não, obrigado
+contato | pede_para_parar | para de me chamar aqui
+contato | nao_entendido | hmm
+vinculo | nao_entendido | asdf kkkkk

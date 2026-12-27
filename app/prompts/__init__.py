@@ -4,6 +4,8 @@
 - leitura.md: prompt da leitura (app/leitura.py), que define cada sinal do lead.
 - pontes.md: mensagens-ponte da passagem para a corretora (ADR 0005), uma
   por motivo. Texto fixo, nunca da IA.
+- textos.md: perguntas, respostas e acolhidas fixas, uma por bloco (montadas em
+  app/textos.py). Texto fixo, nunca da IA.
 - roteiro.md: abertura e explicação do roteiro inicial da corretora, com o
   trecho do anúncio isolado. Texto fixo, nunca da IA (montado em app/roteiro.py).
 
@@ -30,6 +32,7 @@ BOAS_VINDAS = (
 ARQUIVO_SISTEMA = Path(__file__).with_name("sistema.md")
 ARQUIVO_LEITURA = Path(__file__).with_name("leitura.md")
 ARQUIVO_PONTES = Path(__file__).with_name("pontes.md")
+ARQUIVO_TEXTOS = Path(__file__).with_name("textos.md")
 ARQUIVO_ROTEIRO = Path(__file__).with_name("roteiro.md")
 
 MAX_BALOES_PONTE = 3
@@ -118,6 +121,72 @@ def _validar_bloco(motivo: str, corpo: str) -> list[str]:
         if not verificacao.allowed:
             raise RuntimeError(f"{ARQUIVO_PONTES.name}: {motivo} quebra a trava {verificacao.rule}")
     return baloes
+
+
+# --- textos.md ----------------------------------------------------------------
+
+# Chaves de cada bloco; os que não estão aqui não têm nenhuma.
+CHAVES_DOS_TEXTOS = {
+    "pergunta_horario": frozenset({"dia", "um", "outro"}),
+    "pergunta_horario_de_novo": frozenset({"dia", "um", "outro"}),
+    "pergunta_plantao": frozenset({"dia", "horario", "plantoes"}),
+    "pergunta_plantao_de_novo": frozenset({"plantoes"}),
+    "pergunta_outros_plantoes": frozenset({"plantoes"}),
+    "pergunta_um_plantao": frozenset({"plantoes"}),
+    "pergunta_endereco": frozenset({"plantoes"}),
+    "regiao_encontrada": frozenset({"regiao", "dormitorios"}),
+    "regioes_encontradas": frozenset({"regioes"}),
+    "regiao_sem_lancamento": frozenset({"regioes"}),
+}
+NOMES_DOS_TEXTOS = frozenset(CHAVES_DOS_TEXTOS) | {
+    "acolhida", "pergunta_contato", "pergunta_contato_de_novo", "pergunta_renda_de_novo", "pergunta_vinculo",
+    "pergunta_vinculo_lista", "pergunta_vinculo_de_novo", "pergunta_caminho", "pergunta_caminho_valor",
+    "pergunta_caminho_de_novo", "pergunta_so_analise", "pergunta_so_analise_de_novo", "abertura_da_lista",
+    "documentos_dependem", "pergunta_documentos", "pergunta_documentos_de_novo", "aguarda_documentos",
+    "pergunta_periodo", "pergunta_periodo_de_novo", "pergunta_preferencia", "pergunta_preferencia_de_novo",
+    "pergunta_regiao_visita", "pergunta_regiao_visita_de_novo", "valor_1", "valor_2", "pergunta_robo",
+    "convite_visita", "convite_visita_de_novo", "confirma_com_a_corretora", "pede_para_escrever", "despedida",
+}  # fmt: skip
+_EXEMPLOS_DOS_TEXTOS = {
+    "dia": "segunda-feira, 15/12", "um": "9h", "outro": "11h", "horario": "9h", "plantoes": "Interlagos: Rua Tal, 100",
+    "regiao": "Interlagos", "dormitorios": "1 e 2", "regioes": "Interlagos e Campo Limpo",
+}  # fmt: skip
+
+
+@cache
+def textos() -> dict[str, list[str]]:
+    """Blocos de textos.md por nome, já em balões."""
+    return ler_textos(ARQUIVO_TEXTOS.read_text(encoding="utf-8"))
+
+
+def ler_textos(texto: str) -> dict[str, list[str]]:
+    """Separa os blocos "# nome" e confere nomes, chaves e travas, como as pontes."""
+    arquivo = ARQUIVO_TEXTOS.name
+    partes = _CABECALHO.split(texto)
+    blocos: dict[str, list[str]] = {}
+    for i in range(1, len(partes), 2):
+        nome = partes[i].strip()
+        if nome not in NOMES_DOS_TEXTOS or nome in blocos:
+            raise RuntimeError(f"{arquivo}: bloco desconhecido ou repetido: {nome}")
+        baloes = [b.strip() for b in _LINHA_EM_BRANCO.split(partes[i + 1]) if b.strip()]
+        if not baloes:
+            raise RuntimeError(f"{arquivo}: bloco vazio: {nome}")
+        try:
+            chaves = {c for b in baloes for _, c, _, _ in string.Formatter().parse(b) if c is not None}
+        except ValueError:
+            raise RuntimeError(f"{arquivo}: chave sem par em: {nome}") from None
+        esperadas = CHAVES_DOS_TEXTOS.get(nome, frozenset())
+        if chaves != esperadas:
+            raise RuntimeError(f"{arquivo}: {nome} usa {sorted(chaves)}, esperado {sorted(esperadas)}")
+        for balao in baloes:
+            verificacao = check_outbound(balao.format(**_EXEMPLOS_DOS_TEXTOS))
+            if not verificacao.allowed:
+                raise RuntimeError(f"{arquivo}: {nome} quebra a trava {verificacao.rule}")
+        blocos[nome] = baloes
+    faltando = sorted(NOMES_DOS_TEXTOS - set(blocos))
+    if faltando:
+        raise RuntimeError(f"{arquivo}: falta o bloco: {', '.join(faltando)}")
+    return blocos
 
 
 # --- roteiro.md ---------------------------------------------------------------

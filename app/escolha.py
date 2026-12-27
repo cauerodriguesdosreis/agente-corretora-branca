@@ -13,14 +13,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 
+from app.dados import HORARIOS_POR_PERIODO, NOMES_DIAS, nome_do_dia, periodo_do_horario  # noqa: F401
 from app.ficha import oracoes
 
-# Como o lead fala o dia; mesma ordem de date.weekday().
-NOMES_DIAS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
-# Dois horários por período, decididos aqui e não pela IA: ela oferecia
-# horário fora da janela ou de dia sem plantão. Os testes conferem que
-# cabem nas janelas da agenda_plantao.csv.
-HORARIOS_POR_PERIODO = {"manha": ("9h", "11h"), "tarde": ("14h", "16h"), "noite": ("19h", "19h30")}
 HORARIOS_OFERECIDOS = tuple(h for horarios in HORARIOS_POR_PERIODO.values() for h in horarios)
 
 HORARIO = "horario"
@@ -134,15 +129,6 @@ def dias_citados(texto: str, hoje: date) -> tuple[date, ...]:
         for nome in _DIA.findall(_FAIXA_DE_DIAS.sub(" ", dobrado)):
             dias.append(hoje + timedelta(days=(_SEMANA.index(nome) - hoje.weekday()) % 7))
     return tuple(dict.fromkeys(d for d in dias if d >= hoje))
-
-
-def nome_do_dia(dia: date) -> str:
-    """ "segunda-feira, 28/12", sempre em minúsculas."""
-    return f"{NOMES_DIAS[dia.weekday()]}, {dia:%d/%m}"
-
-
-def periodo_do_horario(horario: str) -> str:
-    return next(p for p, horarios in HORARIOS_POR_PERIODO.items() if horario in horarios)
 
 
 def _horario(hora: str, minuto: str, quando: str | None, opcoes: Sequence[str]) -> str | None:

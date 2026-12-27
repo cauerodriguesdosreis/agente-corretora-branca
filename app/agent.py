@@ -16,7 +16,9 @@ Ordem fixa, com as regras de negócio fora da IA (app/guardrails.py):
    insistiu_em_valor só vale da 3ª pergunta de valor do lead em diante (ou
    na 2ª com recusa dos caminhos); antes, o erro volta para a IA.
    consultar_horarios_plantao só vale com o período dito pelo lead (ou já
-   perguntado a ele, ou para dizer o endereço); antes, volta erro.
+   perguntado a ele, ou para dizer o endereço); antes, volta erro. Ela
+   entrega uma etapa por vez; quem lê da conversa o que o lead já escolheu
+   é app/escolha.py.
    explicar_programa válida também: vai a explicação de roteiro.md, com o
    balão da IA antes, se houver. Pergunta 3 sem a ferramenta, com a
    explicação ainda não enviada, vira a explicação. Se o
@@ -206,7 +208,8 @@ def _responder(
     ja_explicou = explicacao_enviada(conversa_inteira)
     sem_periodo = erro_de_periodo(conversa_inteira, messages)
     chat = _montar_chat(messages, history or (), limite)
-    conversa = _conversar(cliente, chat, do_lead, messages, ja_explicou, sem_periodo)
+    falas = [(m.autor, m.texto) for m in conversa_inteira]
+    conversa = _conversar(cliente, chat, do_lead, messages, ja_explicou, sem_periodo, falas)
     extras = {"ferramentas": conversa.nomes, "rodadas": conversa.rodadas, "lead": conversa.lead or None}
     if conversa.passagem is not None:
         return _passagem_pedida_pela_ia(conversa.passagem, history or (), **extras)
@@ -471,6 +474,8 @@ class _Conversa:
     novas: Sequence[str | None] = ()
     # Erro para consultar_horarios_plantao enquanto o lead não disse o período.
     sem_periodo: str | None = None
+    # (autor, texto) da conversa inteira antes das novas: o que o lead escolheu da visita.
+    falas: Sequence[tuple[str, str | None]] = ()
 
 
 def _conversar(
@@ -480,6 +485,7 @@ def _conversar(
     novas: Sequence[str | None] = (),
     ja_explicou: bool = False,
     sem_periodo: str | None = None,
+    falas: Sequence[tuple[str, str | None]] = (),
 ) -> _Conversa:
     """Chama a IA, executa as ferramentas que ela pedir e devolve o texto final.
 
@@ -490,7 +496,7 @@ def _conversar(
     LimiteDoProvedor e RespostaIncompleta sobem sem tratamento, como antes:
     quem chama (app/atendimento.py) registra e não responde.
     """
-    conversa = _Conversa(do_lead=do_lead, novas=novas, ja_explicou=ja_explicou, sem_periodo=sem_periodo)
+    conversa = _Conversa(do_lead=do_lead, novas=novas, ja_explicou=ja_explicou, sem_periodo=sem_periodo, falas=falas)
     # Rodadas que contam para MAX_RODADAS_FERRAMENTAS.
     contadas = 0
     so_de_registro = 0
@@ -535,6 +541,9 @@ def _conversar(
 def _executar(chamada: Any, conversa: _Conversa) -> str:
     """Executa uma tool_call, anota o nome para o log e junta os dados do lead."""
     nome = chamada.function.name
+    visita = None
+    if nome in ferramentas.FERRAMENTAS_DA_VISITA:
+        visita = ferramentas.escolha_da_visita(conversa.falas, conversa.novas)
     if nome == ferramentas.EXPLICAR_PROGRAMA and any(pede_visita(texto) for texto in conversa.novas):
         print("Explicação: recusada, o lead pediu a visita")
         resultado = json.dumps({"erro": ferramentas.ERRO_PEDIU_VISITA}, ensure_ascii=False)
@@ -544,12 +553,19 @@ def _executar(chamada: Any, conversa: _Conversa) -> str:
             {"erro": "a explicação já foi enviada nesta conversa: siga o roteiro da pergunta seguinte"},
             ensure_ascii=False,
         )
-    elif nome == ferramentas.CONSULTAR_HORARIOS and conversa.sem_periodo is not None:
+    elif (
+        nome == ferramentas.CONSULTAR_HORARIOS
+        and conversa.sem_periodo is not None
+        # Escolhido o horário ou recusados os plantões, o período não faz falta.
+        and visita.horario is None
+        and not visita.citado
+        and not ferramentas.recusou_os_prioritarios(visita)
+    ):
         # A IA inventava o período; sem horário nem local no resultado, ela pergunta.
         print("Plantão: consulta recusada, o lead ainda não disse o período")
         resultado = json.dumps({"erro": conversa.sem_periodo}, ensure_ascii=False)
     else:
-        resultado = ferramentas.executar(nome, chamada.function.arguments)
+        resultado = ferramentas.executar(nome, chamada.function.arguments, visita)
     pedido = ferramentas.pedido_de_passagem(nome, resultado)
     if pedido is not None and pedido["passagem"] == ferramentas.INSISTIU_EM_VALOR:
         # A IA passava na 1ª pergunta de valor; quem conta é o código. O erro

@@ -7,6 +7,7 @@ from datetime import datetime
 import pytest
 
 from app import ferramentas, fonte_dados
+from app.escolha import EscolhaDaVisita
 from app.ferramentas import (
     FERRAMENTAS,
     consultar_documentos,
@@ -273,8 +274,8 @@ def test_horarios_manha_no_primeiro_dia_depois_de_hoje(relogio):
         "encontrou": True,
         "dia": "quinta-feira, 17/12",
         "horarios": ["9h", "11h"],
-        "locais_prioritarios": LOCAIS[:2],
-        "outros_locais": LOCAIS[2:],
+        "proximo_passo": "diga o dia e os dois horários e pergunte só qual horário fica melhor; "
+        "não fale de plantão nem de endereço",
     }
 
 
@@ -794,11 +795,13 @@ def test_prioridade_dos_locais_segue_a_ordem_da_planilha(relogio, pasta_dados):
     arquivo.write_text(trocado, encoding="utf-8")
     fonte_dados.limpar_cache()
 
-    resultado = consultar_horarios_plantao("manha")
+    prioritarios = consultar_horarios_plantao("manha", visita=EscolhaDaVisita(horario="11h"))["locais_prioritarios"]
+    recusou = EscolhaDaVisita(horario="11h", recusados=frozenset({"Interlagos", "Campo Limpo"}))
+    outros = consultar_horarios_plantao("manha", visita=recusou)["outros_locais"]
 
-    assert [l["local"] for l in resultado["locais_prioritarios"]] == ["Interlagos", "Campo Limpo"]
-    assert [l["local"] for l in resultado["outros_locais"]] == ["Guarapiranga"]
-    assert all(l["endereco"] for l in resultado["locais_prioritarios"] + resultado["outros_locais"])
+    assert [l["local"] for l in prioritarios] == ["Interlagos", "Campo Limpo"]
+    assert [l["local"] for l in outros] == ["Guarapiranga"]
+    assert all(l["endereco"] for l in prioritarios + outros)
 
 
 @pytest.mark.parametrize("local", [l["local"] for l in LOCAIS])

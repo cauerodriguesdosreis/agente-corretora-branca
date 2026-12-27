@@ -14,23 +14,26 @@ derrubar o atendimento.
 import json
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from app.escolha import (
+    HORARIOS_OFERECIDOS,
+    HORARIOS_POR_PERIODO,
+    NOMES_DIAS,
+    EscolhaDaVisita,
+    ler_escolha,
+    nome_do_dia,
+    periodo_do_horario,
+)
 from app.fonte_dados import DIAS_SEMANA, LINHAS_DA_COMPOSICAO, TIPOS_RENDA, Dados, carregar_dados, separar_locais
 from app.guardrails import SAO_PAULO
 from app.privacidade import remover_cpf
 
 COMPOSICOES_RENDA = ("individual", "composta")
-# Como o lead fala o dia; mesma ordem de DIAS_SEMANA e de date.weekday().
-NOMES_DIAS = ("segunda-feira", "terça-feira", "quarta-feira", "quinta-feira", "sexta-feira", "sábado", "domingo")
 PERIODOS = ("manha", "tarde", "noite")
 _COLUNA_PERIODO = {"manha": "horario_manha", "tarde": "horario_tarde", "noite": "horario_noite"}
-# Dois horários por período, decididos aqui e não pela IA: ela oferecia
-# horário fora da janela ou de dia sem plantão. Os testes conferem que
-# cabem nas janelas da agenda_plantao.csv.
-HORARIOS_POR_PERIODO = {"manha": ("9h", "11h"), "tarde": ("14h", "16h"), "noite": ("19h", "19h30")}
 # Locais que o agente oferece primeiro: os primeiros de local_plantao. Quem
 # define a prioridade é a ordem da planilha, nunca um nome no código.
 LOCAIS_PRIORITARIOS = 2
@@ -232,16 +235,32 @@ def _linha_de_documento(documento: str, observacao: str) -> str:
 # --- horários do plantão -------------------------------------------------------
 
 
-def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> dict[str, Any]:
-    """Primeiro dia com plantão no período pedido, a partir de amanhã, e dois horários.
+SEM_ESCOLHA = EscolhaDaVisita()
+_SEM_PLANTAO = {"encontrou": False, "motivo": "sem plantão nesse dia e período; só combinando com a Corretora Branca"}
 
-    O código escolhe o dia: a IA oferecia dia já passado, domingo ou período
-    que só funciona combinando com a corretora. Pula domingo, 25/12, 01/01,
-    a noite de 24/12 e 31/12, dia inativo e período "Apenas combinando". Com dia_semana, procura a
-    próxima vez daquele dia. Cada local vem com o endereço, para o lead
-    saber aonde ir antes de escolher: depois da escolha, quem fala é a ponte.
-    Os locais vêm separados: outros_locais só servem se o lead recusar os
-    prioritários (regra da corretora).
+
+def escolha_da_visita(falas: Iterable[tuple[str, str | None]], novas: Sequence[str | None]) -> EscolhaDaVisita:
+    """O que o lead já escolheu da visita, pela conversa inteira (app/escolha.py)."""
+    dados = carregar_dados()
+    enderecos = {linha["local"]: linha["endereco"] for linha in dados["enderecos_plantao.csv"]}
+    return ler_escolha(falas, novas, {local: enderecos[local] for local in _todos_os_locais(dados)}, _hoje())
+
+
+def recusou_os_prioritarios(visita: EscolhaDaVisita) -> bool:
+    prioritarios = _todos_os_locais(carregar_dados())[:LOCAIS_PRIORITARIOS]
+    return bool(prioritarios) and set(prioritarios) <= visita.recusados
+
+
+def consultar_horarios_plantao(
+    periodo: str, dia_semana: str | None = None, *, visita: EscolhaDaVisita = SEM_ESCOLHA
+) -> dict[str, Any]:
+    """Só o que a etapa da visita precisa: dia e horários, ou os plantões, nunca os dois.
+
+    A IA recebia tudo e mandava tudo junto. Quem decide a etapa é o código,
+    por visita (não é argumento da IA), e proximo_passo diz a ela o que
+    perguntar. O dia também é do código: o primeiro com plantão a partir de
+    amanhã (a IA oferecia dia já passado ou domingo) ou, depois de
+    oferecido, o mesmo até o lead pedir outro.
     """
     chave_periodo = _normalizar(_texto_opcional("periodo", periodo) or "")
     if chave_periodo not in PERIODOS:
@@ -250,24 +269,105 @@ def consultar_horarios_plantao(periodo: str, dia_semana: str | None = None) -> d
 
     # Uma leitura só: agenda e endereços têm que ser da mesma versão.
     dados = carregar_dados()
-    agenda = {linha["dia_semana"]: linha for linha in dados["agenda_plantao.csv"]}
-    amanha = agora().astimezone(SAO_PAULO).date() + timedelta(days=1)
-    for desloc in range(_DIAS_DE_BUSCA):
-        dia = amanha + timedelta(days=desloc)
-        if indice_dia is not None and dia.weekday() != indice_dia:
-            continue
-        linha = agenda.get(DIAS_SEMANA[dia.weekday()])
-        if not _tem_plantao(dia, linha, chave_periodo):
-            continue
-        locais = _com_endereco(separar_locais(linha["local_plantao"]), dados)
+    if visita.horario is None and (
+        visita.onde_fica or visita.citado or (visita.local is None and recusou_os_prioritarios(visita))
+    ):
+        # O lead quer saber do lugar: sem dia nem horário.
+        return {"encontrou": True, **_etapa_do_local(_todos_os_locais(dados), dados, visita)}
+
+    if visita.horario is not None:
+        chave_periodo = periodo_do_horario(visita.horario)
+    oferecido = visita.dias[0] if len(visita.dias) == 1 else None
+    if visita.horario is not None and oferecido and indice_dia in (None, oferecido.weekday()):
+        dia = oferecido
+    else:
+        dia = _proximo_dia(dados, chave_periodo, indice_dia, visita.local)
+    linha = _linha_da_agenda(dados, dia) if dia else None
+    if dia is None or linha is None:
+        return dict(_SEM_PLANTAO)
+    if visita.horario is None:
+        depois = f"; o plantão já é o de {visita.local}, não pergunte de novo" if visita.local else ""
         return {
             "encontrou": True,
-            "dia": f"{NOMES_DIAS[dia.weekday()]}, {dia:%d/%m}",
+            "dia": nome_do_dia(dia),
             "horarios": list(HORARIOS_POR_PERIODO[chave_periodo]),
-            "locais_prioritarios": locais[:LOCAIS_PRIORITARIOS],
-            "outros_locais": locais[LOCAIS_PRIORITARIOS:],
+            "proximo_passo": "diga o dia e os dois horários e pergunte só qual horário fica melhor; "
+            f"não fale de plantão nem de endereço{depois}",
         }
-    return {"encontrou": False, "motivo": "sem plantão nesse dia e período; só combinando com a Corretora Branca"}
+    etapa = {"encontrou": True, "dia": nome_do_dia(dia), "horario": visita.horario}
+    if visita.local is None:
+        return {**etapa, **_etapa_do_local(separar_locais(linha["local_plantao"]), dados, visita)}
+    etapa["local"] = visita.local
+    if dia in visita.dias:
+        etapa["proximo_passo"] = "o lead já escolheu tudo: chame passar_para_corretora com visita_escolhida"
+    else:
+        etapa["proximo_passo"] = "diga o dia, o horário e o plantão e pergunte só se pode ser nesse dia"
+    return etapa
+
+
+def _etapa_do_local(locais: list[str], dados: Dados, visita: EscolhaDaVisita) -> dict[str, Any]:
+    """Os plantões desta vez, com o endereço, para o lead saber aonde ir antes de escolher.
+
+    Os que não são prioritários só servem se o lead recusar os prioritários
+    ou pedir um pelo nome (regra da corretora).
+    """
+    pedido = visita.citado or visita.local
+    if pedido:
+        return {
+            "plantao_pedido": _com_endereco([pedido], dados),
+            "proximo_passo": "diga o endereço desse plantão, sem oferecer outro, e "
+            + (_depois_do_endereco(visita) if visita.local == pedido else "pergunte só se pode ser nele"),
+        }
+    prioritarios = [l for l in locais[:LOCAIS_PRIORITARIOS] if l not in visita.recusados]
+    if prioritarios:
+        so_endereco = visita.onde_fica and visita.horario is None
+        return {
+            "locais_prioritarios": _com_endereco(prioritarios, dados),
+            "proximo_passo": "diga esses plantões com o endereço, sem horário, e pergunte só qual fica melhor"
+            if so_endereco
+            else "confirme o dia e o horário, ofereça esses plantões com o endereço e pergunte só qual fica melhor",
+        }
+    outros = [l for l in locais[LOCAIS_PRIORITARIOS:] if l not in visita.recusados]
+    if outros:
+        return {
+            "outros_locais": _com_endereco(outros, dados),
+            "proximo_passo": "reconheça em poucas palavras, ofereça esses plantões com o endereço "
+            "e pergunte só qual fica melhor",
+        }
+    return {
+        "proximo_passo": "ele recusou todos os plantões: pergunte só qual região fica melhor pra ele e, quando "
+        "disser, chame passar_para_corretora com sem_horario e a região em preferencia"
+    }
+
+
+def _depois_do_endereco(visita: EscolhaDaVisita) -> str:
+    if visita.horarios_oferecidos:
+        return f"pergunte só qual horário fica melhor: {' ou '.join(visita.horarios_oferecidos)}"
+    return "pergunte só se prefere manhã, tarde ou noite, se ele ainda não disse"
+
+
+def _hoje() -> date:
+    return agora().astimezone(SAO_PAULO).date()
+
+
+def _linha_da_agenda(dados: Dados, dia: date) -> dict[str, str] | None:
+    return next((l for l in dados["agenda_plantao.csv"] if l["dia_semana"] == DIAS_SEMANA[dia.weekday()]), None)
+
+
+def _proximo_dia(dados: Dados, periodo: str, indice_dia: int | None, local: str | None) -> date | None:
+    """Primeiro dia com plantão no período, a partir de amanhã; com local, só dia em que ele atende.
+
+    Pula domingo, 25/12, 01/01, a noite de 24/12 e 31/12, dia inativo e
+    período "Apenas combinando".
+    """
+    for desloc in range(1, _DIAS_DE_BUSCA + 1):
+        dia = _hoje() + timedelta(days=desloc)
+        if indice_dia is not None and dia.weekday() != indice_dia:
+            continue
+        linha = _linha_da_agenda(dados, dia)
+        if _tem_plantao(dia, linha, periodo) and (local is None or local in separar_locais(linha["local_plantao"])):
+            return dia
+    return None
 
 
 def _indice_do_dia(bruto: str | None) -> int | None:
@@ -308,7 +408,6 @@ SEM_HORARIO = "sem_horario"
 # A preferência vai para a ponte que o lead lê: curta e numa linha só, para
 # a IA não usar o campo para escrever uma resposta inteira.
 MAX_PREFERENCIA = 60
-HORARIOS_OFERECIDOS = tuple(h for horarios in HORARIOS_POR_PERIODO.values() for h in horarios)
 # "segunda-feira, 15/12", como consultar_horarios_plantao devolve, ou só "segunda".
 _DIA = re.compile(rf"({'|'.join(map(re.escape, NOMES_DIAS))}|{'|'.join(map(re.escape, DIAS_SEMANA))})(, \d{{2}}/\d{{2}})?")
 
@@ -354,7 +453,7 @@ def passar_para_corretora(
     horario_ok = next((h for h in HORARIOS_OFERECIDOS if _normalizar(h) == _normalizar(valores["horario"])), None)
     if horario_ok is None:
         raise ValueError(f"horario deve ser um dos oferecidos: {', '.join(HORARIOS_OFERECIDOS)}")
-    locais = _todos_os_locais()
+    locais = _todos_os_locais(carregar_dados())
     local_ok = next((l for l in locais if _chave_de_busca(l) == _chave_de_busca(valores["local"])), None)
     if local_ok is None:
         raise ValueError(f"local deve ser um plantão da agenda: {', '.join(locais)}")
@@ -528,9 +627,10 @@ def _preferencia(valor: Any) -> str:
     return texto.rstrip(".!")
 
 
-def _todos_os_locais() -> list[str]:
+def _todos_os_locais(dados: Dados) -> list[str]:
+    """Plantões da agenda, sem repetir, na ordem da planilha (que é a prioridade)."""
     locais: list[str] = []
-    for linha in carregar_dados()["agenda_plantao.csv"]:
+    for linha in dados["agenda_plantao.csv"]:
         locais.extend(l for l in separar_locais(linha["local_plantao"]) if l not in locais)
     return locais
 
@@ -698,6 +798,7 @@ _FUNCOES = {
 }
 
 NOMES = frozenset(_FUNCOES)
+FERRAMENTAS_DA_VISITA = frozenset({CONSULTAR_HORARIOS})
 
 FERRAMENTAS: list[dict[str, Any]] = [
     {
@@ -770,10 +871,10 @@ FERRAMENTAS: list[dict[str, Any]] = [
         "function": {
             "name": "consultar_horarios_plantao",
             "description": (
-                "Escolhe o próximo dia com plantão de vendas no período pedido e devolve o dia, "
-                "dois horários e os locais com o endereço. Ofereça primeiro só os locais_prioritarios; "
-                "outros_locais, só se o lead recusar os dois ou pedir um deles pelo nome. Use quando o lead quer visitar e já disse o "
-                "período, ou para saber o endereço de um plantão."
+                "Devolve só o que a etapa da visita precisa agora: o dia e os horários ou, depois do horário "
+                "escolhido, os plantões com o endereço. Siga o 'proximo_passo' e fale só do que veio no resultado. "
+                "Use quando o lead quer visitar e já disse o período, a cada etapa (ele escolheu o horário, recusou "
+                "os plantões), ou para saber onde fica o plantão."
             ),
             "parameters": {
                 "type": "object",
@@ -924,11 +1025,12 @@ FERRAMENTAS: list[dict[str, Any]] = [
 ]
 
 
-def executar(nome: str, argumentos_json: str | None) -> str:
+def executar(nome: str, argumentos_json: str | None, visita: EscolhaDaVisita | None = None) -> str:
     """Roda a ferramenta pedida pela IA e devolve o resultado em JSON.
 
     Nunca levanta exceção: o erro volta para a IA, que pode tentar de novo
-    ou dizer que vai confirmar com a corretora.
+    ou dizer que vai confirmar com a corretora. visita é o que o código leu
+    da conversa, só para as ferramentas de FERRAMENTAS_DA_VISITA.
     """
     funcao = _FUNCOES.get(nome)
     if funcao is None:
@@ -943,7 +1045,9 @@ def executar(nome: str, argumentos_json: str | None) -> str:
     if not isinstance(argumentos, dict):
         return _json({"erro": "argumentos devem ser um objeto JSON"})
     try:
-        return _json(funcao(**argumentos))
+        # Por fora dos argumentos: "visita" vinda da IA dá erro, não troca o estado.
+        extras = {"visita": visita or SEM_ESCOLHA} if nome in FERRAMENTAS_DA_VISITA else {}
+        return _json(funcao(**argumentos, **extras))
     except TypeError:
         return _json({"erro": f"argumentos inválidos para {nome}"})
     except ValueError as erro:

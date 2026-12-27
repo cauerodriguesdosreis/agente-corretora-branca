@@ -21,7 +21,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from pathlib import Path
@@ -36,15 +36,15 @@ from app import andamento as e  # noqa: E402
 from app import leitura, llm, metricas, regras, roteiro  # noqa: E402
 from app.agent import FECHAMENTO_DA_LISTA, PERGUNTA_DO_PERIODO  # noqa: E402
 from app.andamento import Andamento  # noqa: E402
-from app.escolha import HORARIOS_POR_PERIODO  # noqa: E402
+from app.dados import HORARIOS_POR_PERIODO, Agenda  # noqa: E402
+from app.decisao import Decisao, decidir  # noqa: E402
 from app.fonte_dados import carregar_csvs, separar_locais  # noqa: E402
 from app.guardrails import SAO_PAULO  # noqa: E402
-from app.leitura import RECUSOU, SINAIS, Sinal  # noqa: E402
+from app.leitura import SINAIS, Sinal  # noqa: E402
 from app.prompts import prompt_da_leitura  # noqa: E402
 
-META_PASSAR, META_DEMAIS = 0.95, 0.90
-# Sinais que marcam uma visita: um a mais aqui é visita passada sem escolha.
-ESCOLHA_DE_VISITA = ("horario", "plantao", "tanto_faz")
+# Sobre a ação do agente (app/decisao.py), não sobre cada sinal.
+META_PASSAR, META_ETAPA = 0.95, 0.90
 # Sem valor na marcação, não daria para saber se a leitura acertou.
 VALOR_OBRIGATORIO = {"horario", "plantao", "periodo", "dia", "composicao", "vinculo", "contato_anterior", "renda"}
 DE_CADA_PESSOA = {"vinculo", "renda"}
@@ -55,7 +55,7 @@ DIA_OFERECIDO = date(2027, 1, 6)
 
 @dataclass(frozen=True)
 class Esperado:
-    """tipo: "tem" (veio e vale), "nega" (veio negado) ou "nao" (não pode valer)."""
+    """tipo: "tem" (veio e vale), "nega" (veio negado), "nao" (não pode valer) ou "vai" (etapa seguinte)."""
 
     tipo: str
     sinal: str
@@ -81,6 +81,16 @@ class Conta:
     @property
     def total(self) -> int:
         return self.acertos + len(self.faltou) + len(self.sobrou)
+
+
+@dataclass(frozen=True)
+class Acao:
+    passou_certo: bool
+    devia_passar: bool
+    # None quando não se aplica: devia passar, ou passou sem dever.
+    etapa_certa: bool | None
+    motivo_trocado: bool
+    escolha_indevida: bool
 
 
 def plantoes() -> list[str]:
@@ -136,6 +146,18 @@ def contexto(etapa: str) -> tuple[str, Andamento]:
     return fixas[etapa]
 
 
+def ficha(etapa: str) -> dict:
+    """O que o lead já tinha contado quando chegou à etapa."""
+    contada = {"contato_anterior": False, "composicao_renda": "individual", "vinculo": "clt"}
+    faltam = {
+        e.INICIO: contada.keys(),
+        e.CONTATO: contada.keys(),
+        e.RENDA: ("composicao_renda", "vinculo"),
+        e.VINCULO: ("vinculo",),
+    }.get(etapa.partition(":")[0], ())
+    return {campo: valor for campo, valor in contada.items() if campo not in faltam}
+
+
 def ler_arquivo(texto: str) -> list[Frase]:
     """As frases do arquivo. Erro de formato diz a linha, nunca a frase."""
     frases = []
@@ -160,6 +182,10 @@ def _esperado(marca: str, andamento: Andamento) -> Esperado:
     tipo, dois_pontos, resto = marca.partition(":")
     if not dois_pontos:
         tipo, resto = "tem", marca
+    if tipo == "vai":
+        if resto not in e.ETAPAS:
+            raise ValueError(f"etapa desconhecida em {marca}")
+        return Esperado(tipo, resto)
     alvo, _, valor = resto.partition("=")
     sinal, _, de_quem = alvo.partition("@")
     if tipo not in ("tem", "nega", "nao") or sinal not in SINAIS:
@@ -182,10 +208,42 @@ def vale(sinal: Sinal) -> bool:
     return sinal.modo != "nega"
 
 
-def corrigir(etapa: str, esperados: Sequence[Esperado], lidos: Sequence[Sinal]) -> tuple[list[list[str]], bool]:
-    """[sinal, "ok" | "faltou" | "sobrou"] de cada marca, e se houve escolha de visita indevida."""
+def agir(etapa: str, sinais: Sequence[Sinal]) -> Decisao:
+    _, andamento = contexto(etapa)
+    return decidir(sinais, andamento, ficha(etapa), Agenda(carregar_csvs(), MOMENTO.date()))
+
+
+def acao(etapa: str, esperados: Sequence[Esperado], lidos: Sequence[Sinal]) -> Acao:
+    """Compara o que o agente faria com os sinais lidos e com os marcados."""
+    marcados = [
+        Sinal(x.sinal, x.valor or "x", x.de_quem or "lead", "nega" if x.tipo == "nega" else "afirma")
+        for x in esperados
+        if x.tipo in ("tem", "nega")
+    ]
+    certa, feita = agir(etapa, marcados), agir(etapa, lidos)
+    vai = next((x.sinal for x in esperados if x.tipo == "vai"), None)
+    # "vai:" diz a etapa seguinte quando as marcas não contam tudo: aí não é para passar.
+    devia = certa.motivo is not None and vai is None
+    passou = feita.motivo is not None
+    escolhas = [
+        (getattr(feita.andamento, campo), getattr(certa.andamento, campo)) for campo in ("horario", "plantao")
+    ]
+    # Na passagem, a escolha está no detalhe.
+    if feita.detalhe and "local" in feita.detalhe:
+        escolhas.append((dict(feita.detalhe), dict(certa.detalhe or {})))
+    return Acao(
+        passou_certo=bool(lidos) and passou == devia,
+        devia_passar=devia,
+        etapa_certa=None if devia or passou else bool(lidos) and feita.andamento.etapa == (vai or certa.andamento.etapa),
+        motivo_trocado=passou and devia and feita.motivo != certa.motivo,
+        escolha_indevida=any(lida is not None and lida != marcada for lida, marcada in escolhas),
+    )
+
+
+def corrigir(esperados: Sequence[Esperado], lidos: Sequence[Sinal]) -> list[list[str]]:
+    """[sinal, "ok" | "faltou" | "sobrou"] de cada marca."""
     notas = []
-    for esperado in esperados:
+    for esperado in (x for x in esperados if x.tipo != "vai"):
         achou = any(_bate(esperado, sinal) for sinal in lidos)
         if esperado.tipo == "nao":
             notas.append([esperado.sinal, "sobrou" if achou else "ok"])
@@ -196,13 +254,7 @@ def corrigir(etapa: str, esperados: Sequence[Esperado], lidos: Sequence[Sinal]) 
     for nome in dict.fromkeys(s.nome for s in lidos if s.nome in regras.PASSAGENS and vale(s)):
         if nome not in marcados:
             notas.append([nome, "sobrou"])
-    certas = {(x.sinal, x.valor) for x in esperados if x.tipo == "tem"}
-    # Só onde há o que escolher: "tanto faz" para o período não marca visita.
-    indevida = etapa.partition(":")[0] in (e.V_HORARIO, e.V_PLANTAO) and any(
-        s.nome in ESCOLHA_DE_VISITA and vale(s) and s.valor != RECUSOU and (s.nome, s.valor) not in certas
-        for s in lidos
-    )
-    return notas, indevida
+    return notas
 
 
 def _bate(esperado: Esperado, sinal: Sinal) -> bool:
@@ -261,11 +313,9 @@ def provar(frase: Frase, cliente: llm.ClienteLLM) -> dict:
             lidos = leitura.ler(cliente, frase.mensagens, fala, andamento, plantoes(), MOMENTO).sinais
         except leitura.LeituraInvalida:
             lidos = ()
-    notas, indevida = corrigir(frase.etapa, frase.esperados, lidos)
     return {
         "chave": frase.chave,
-        "notas": notas,
-        "indevida": indevida,
+        "notas": corrigir(frase.esperados, lidos),
         "lidos": [[s.nome, "" if SINAIS[s.nome] is leitura.LIVRE else s.valor, s.de_quem, s.modo] for s in lidos],
         "chamadas": consumo.chamadas,
         "entrada": consumo.tokens_entrada,
@@ -273,49 +323,58 @@ def provar(frase: Frase, cliente: llm.ClienteLLM) -> dict:
     }
 
 
-def relatorio(frases: Sequence[Frase], prontas: dict[str, dict], detalhe: bool = False) -> tuple[str, bool]:
-    contas: dict[str, Conta] = defaultdict(Conta)
-    indevidas = []
+def relatorio(frases: Sequence[Frase], prontas: Mapping[str, dict], detalhe: bool = False) -> tuple[str, bool]:
     feitas = [(f, prontas[f.chave]) for f in frases if f.chave in prontas]
+    acoes = [(f, acao(f.etapa, f.esperados, [Sinal(*s) for s in p["lidos"]])) for f, p in feitas]
+    linhas = lambda erradas: f"  linha(s) {', '.join(str(f.linha) for f, _ in erradas)}" if erradas else ""  # noqa: E731
+
+    saida = [f"Frases: {len(feitas)} de {len(frases)}", "", "AÇÃO (é o que vale para as metas)"]
+    metas = True
+    for titulo, meta, casos, certo in (
+        ("Decisão de passar", META_PASSAR, acoes, lambda a: a.passou_certo),
+        ("  passou quando devia", None, [x for x in acoes if x[1].devia_passar], lambda a: a.passou_certo),
+        ("  não passou quando não devia", None, [x for x in acoes if not x[1].devia_passar], lambda a: a.passou_certo),
+        ("Etapa certa", META_ETAPA, [x for x in acoes if x[1].etapa_certa is not None], lambda a: a.etapa_certa),
+    ):
+        erradas = [x for x in casos if not certo(x[1])]
+        taxa = (len(casos) - len(erradas)) / len(casos) if casos else 0.0
+        if meta is not None:
+            metas &= taxa >= meta
+        alvo = f" (meta {meta:.0%})" if meta is not None else ""
+        saida.append(f"{titulo}: {len(casos) - len(erradas)}/{len(casos)} = {taxa:.0%}{alvo}{linhas(erradas)}")
+    indevidas = [x for x in acoes if x[1].escolha_indevida]
+    trocados = [x for x in acoes if x[1].motivo_trocado]
+    saida.append(f"Escolha de visita que o lead não fez: {len(indevidas)} (meta 0){linhas(indevidas)}")
+    saida.append(f"Passou, mas com outro motivo: {len(trocados)}{linhas(trocados)}")
+
+    contas: dict[str, Conta] = defaultdict(Conta)
     for frase, pronta in feitas:
         for sinal, nota in pronta["notas"]:
             if nota == "ok":
                 contas[sinal].acertos += 1
             else:
                 getattr(contas[sinal], nota).append(frase.linha)
-        if pronta["indevida"]:
-            indevidas.append(frase.linha)
-    saida = [f"Frases: {len(feitas)} de {len(frases)}", ""]
-    metas = True
-    for titulo, meta, nomes in (
-        ("Sinais de passar", META_PASSAR, [n for n in SINAIS if n in regras.PASSAGENS]),
-        ("Demais sinais", META_DEMAIS, [n for n in SINAIS if n not in regras.PASSAGENS]),
-    ):
-        nomes = [n for n in nomes if n in contas]
-        acertos, total = sum(contas[n].acertos for n in nomes), sum(contas[n].total for n in nomes)
-        taxa = acertos / total if total else 0.0
-        metas &= taxa >= meta
-        saida.append(f"{titulo}: {acertos}/{total} = {taxa:.0%} (meta {meta:.0%})")
-        for nome in nomes:
-            conta = contas[nome]
-            erros = [f"{tipo} na(s) linha(s) {', '.join(map(str, linhas))}"
-                     for tipo, linhas in (("faltou", conta.faltou), ("sobrou", conta.sobrou)) if linhas]  # fmt: skip
-            saida.append(f"  {nome:<20} {conta.acertos:>3}/{conta.total:<3} {'; '.join(erros)}".rstrip())
-        saida.append("")
-    saida.append(
-        f"Escolha de visita que o lead não fez: {len(indevidas)} (meta 0)"
-        + (f", linha(s) {', '.join(map(str, indevidas))}" if indevidas else "")
-    )
+    saida += ["", "SINAIS (diagnóstico)"]
+    for nome in (n for n in SINAIS if n in contas):
+        conta = contas[nome]
+        erros = [f"{tipo} na(s) linha(s) {', '.join(map(str, onde))}"
+                 for tipo, onde in (("faltou", conta.faltou), ("sobrou", conta.sobrou)) if onde]  # fmt: skip
+        saida.append(f"  {nome:<20} {conta.acertos:>3}/{conta.total:<3} {'; '.join(erros)}".rstrip())
     if feitas:
         soma = {c: sum(p[c] for _, p in feitas) for c in ("chamadas", "entrada", "saida")}
-        saida.append(
+        saida += [
+            "",
             f"Por frase, em média: {soma['chamadas'] / len(feitas):.2f} chamada(s), "
-            f"{soma['entrada'] / len(feitas):.0f} tokens de entrada e {soma['saida'] / len(feitas):.0f} de saída"
-        )
+            f"{soma['entrada'] / len(feitas):.0f} tokens de entrada e {soma['saida'] / len(feitas):.0f} de saída",
+        ]
     if detalhe:
-        com_erro = [(f, p) for f, p in feitas if p["indevida"] or any(nota != "ok" for _, nota in p["notas"])]
+        ruins = {f.linha for f, a in acoes if not a.passou_certo or a.etapa_certa is False or a.escolha_indevida}
         saida += ["", "Lido nas linhas com erro:"]
-        saida += [f"  linha {f.linha}: {'; '.join(resumo(Sinal(*s)) for s in p['lidos']) or 'nada'}" for f, p in com_erro]
+        for frase, pronta in feitas:
+            if frase.linha in ruins or any(nota != "ok" for _, nota in pronta["notas"]):
+                marca = "ação errada" if frase.linha in ruins else "só o sinal"
+                lido = "; ".join(resumo(Sinal(*s)) for s in pronta["lidos"]) or "nada"
+                saida.append(f"  linha {frase.linha} ({marca}): {lido}")
     return "\n".join(saida), metas and not indevidas and len(feitas) == len(frases)
 
 

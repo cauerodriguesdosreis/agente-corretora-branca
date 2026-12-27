@@ -16,7 +16,10 @@
 #   sinal@pessoa       e dessa pessoa: lead, compra_junto, outra_pessoa (ex.: vinculo@compra_junto=clt)
 #   nega:sinal         tem de vir negado (ex.: nega:escolhe_analise)
 #   nao:sinal          não pode valer: ausente ou negado (nos de passar: não pode passar)
-# Sinal a mais só é erro se passar a conversa ou marcar visita.
+#   vai:etapa          a etapa seguinte, quando as marcas não bastam para saber (ex.: vai:caminho)
+# A ação certa (passar, e para que etapa ir) sai das marcas pela tabela de app/decisao.py: marque
+# tudo que a mensagem diz e muda o próximo passo, ou use vai:.
+# Sinal a mais só é erro se passar a conversa.
 # Os nomes dos sinais e os valores estão em app/prompts/leitura.md.
 
 # --- passar: restrição ou dívida
@@ -34,7 +37,7 @@ vinculo | renda_especial | ja to encostado, recebo pelo inss como aposentado
 vinculo | renda_especial | trabalho na prefeitura, passei no concurso
 vinculo | renda_especial | recebo pensão do meu falecido marido
 renda | renda_especial@compra_junto | minha mãe vai entrar junto, ela é aposentada
-vinculo | nao:renda_especial | falta mto pra eu me aposentar ainda kkk trabalho de carteira assinada
+vinculo | nao:renda_especial, vinculo=clt | falta mto pra eu me aposentar ainda kkk trabalho de carteira assinada
 renda | nao:renda_especial | meu vizinho é policial e comprou aí com vocês, quero igual
 # --- passar: já tem imóvel
 contato | tem_imovel | eu ja tenho uma casinha no interior no meu nome, da problema?
@@ -46,7 +49,7 @@ vinculo | mei | sou manicure e pago o meizinho todo mes
 vinculo | mei | vcs aceita quem é microempreendedor?
 renda | mei@compra_junto | eu e meu noivo, ele tem cnpj de entregador
 vinculo | nao:mei, vinculo=autonomo | trabalho por conta mas não tenho mei nem nada
-vinculo | nao:mei | já tive mei mas dei baixa, hj sou registrada
+vinculo | nao:mei, vinculo=clt | já tive mei mas dei baixa, hj sou registrada
 contato | nao:mei | me passa o cnpj da imobiliaria pra eu conferir
 # --- passar: pedir uma pessoa
 contato | pede_pessoa | prefiro trata com gente de vdd, tem como?
@@ -103,7 +106,7 @@ v_plantao | tanto_faz | pode ser qualquer um
 v_plantao | nao:plantao, nao:tanto_faz | qual dos dois é mais perto do metrô?
 v_plantao | nega:plantao=Guarapiranga | guarapiranga não, é longe demais
 v_plantao:outros | plantao=recusou, preferencia | tudo longe, eu queria na zona leste
-v_plantao | mudou_de_ideia, nao:plantao | pera, 9h não vai dar mais, tem outro horario?
+v_plantao | mudou_de_ideia=horario, nao:plantao | pera, 9h não vai dar mais, tem outro horario?
 v_preferencia | preferencia | domingo de tardezinha
 
 # --- contar

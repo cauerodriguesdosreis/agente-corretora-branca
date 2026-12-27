@@ -5,6 +5,7 @@ without starting the server by hand, and the eligibility lock of the main
 number (ADR 0006) with an in-memory stand-in for the database.
 """
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -143,6 +144,27 @@ AMBIENTE_COMPLETO = {
     "YCLOUD_API_KEY": "chave",
     "WHATSAPP_NUMERO_EMPRESA": "+5511900001111",
 }
+
+
+def test_servidor_liga_e_desliga_a_retomada(monkeypatch):
+    from app import retomada
+
+    vida = []
+
+    async def vigiar():
+        vida.append("ligou")
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            vida.append("desligou")
+
+    monkeypatch.setattr(retomada, "vigiar", vigiar)
+    for nome, valor in AMBIENTE_COMPLETO.items():
+        monkeypatch.setenv(nome, valor)
+    with TestClient(app) as cliente:
+        cliente.get("/health")
+        assert vida == ["ligou"]
+    assert vida == ["ligou", "desligou"]
 
 
 def test_servidor_sobe_com_todas_as_variaveis(monkeypatch):

@@ -5,7 +5,10 @@ postgres). Sem ela, os testes são pulados. Os testes apagam as tabelas: nunca
 aponte DATABASE_URL_TEST para o Neon.
 """
 
+import asyncio
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 
@@ -14,8 +17,9 @@ import psycopg.rows
 import psycopg
 import pytest
 
+from app import atendimento, repositorio, retomada
 from app.controle import Comando
-from app.eventos import ler_evento
+from app.eventos import Mensagem, ler_evento
 from app.repositorio import (
     contato_anterior_do_lead,
     AVISO_SEM_CONTROLE,
@@ -50,14 +54,14 @@ def banco():
     with conectar(URL) as conexao:
         # Recria do zero para testar sempre o schema.sql atual.
         # CASCADE leva junto a view metricas_conversas.
-        conexao.execute("DROP TABLE IF EXISTS turnos, mensagens, conversas, leads, controle_agente CASCADE")
+        conexao.execute("DROP TABLE IF EXISTS respostas, turnos, mensagens, conversas, leads, controle_agente CASCADE")
         aplicar_schema(conexao)
         yield conexao
 
 
 @pytest.fixture
 def conexao(banco):
-    banco.execute("TRUNCATE turnos, mensagens, conversas, leads, controle_agente")
+    banco.execute("TRUNCATE respostas, turnos, mensagens, conversas, leads, controle_agente")
     aplicar_schema(banco)  # volta a linha do controle_agente, ligada
     return banco
 
@@ -778,3 +782,216 @@ def test_ligar_no_horario_marca_a_manha_e_parar_e_status_nao(conexao):
 
     aplicar_comando(conexao, Comando.LIGAR, ALERTA, "w3", HOJE)
     assert marcar_retomada_da_manha(conexao, HOJE) == (Manha.JA_FEITA, ())
+
+
+# --- respostas gravadas antes do envio (ADR 0009) ----------------------------------------
+
+
+@pytest.fixture
+def com_lead(conexao, exemplo):
+    salvar_mensagem(conexao, replace(ler_evento(exemplo("inbound_texto")), wamid="lead.1", recebida_em=None))
+    return conexao
+
+
+def do_lead(conexao, exemplo, wamid, **campos):
+    salvar_mensagem(conexao, replace(ler_evento(exemplo("inbound_texto")), wamid=wamid, recebida_em=None, **campos))
+
+
+def envelhecer(conexao, segundos):
+    """Como se tudo tivesse sido gravado `segundos` antes."""
+    for tabela, coluna in (("respostas", "atualizada_em"), ("mensagens", "gravada_em"), ("mensagens", "recebida_em"),
+                           ("controle_agente", "atualizado_em"), ("turnos", "criado_em")):
+        conexao.execute(f"UPDATE {tabela} SET {coluna} = {coluna} - make_interval(secs => %s)", (segundos,))
+
+
+def ao_mesmo_tempo(funcao):
+    """Dois processos: duas conexões, soltas juntas por uma barreira."""
+    barreira = threading.Barrier(2)
+
+    def rodar(_):
+        with conectar(URL) as outra:
+            barreira.wait()
+            return funcao(outra)
+
+    with ThreadPoolExecutor(2) as processos:
+        return list(processos.map(rodar, range(2)))
+
+
+def test_resposta_aberta_enviada_e_fechada(com_lead):
+    aberta = repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "abertura", ["um", "dois"])
+    assert repositorio.renovar_resposta(com_lead, aberta.id, 0) is True
+    registrar_envio(com_lead, TELEFONE, "ag.1", "um", aberta.id, 0)
+    envelhecer(com_lead, 61)
+
+    (parada,) = repositorio.respostas_paradas(com_lead, 60)
+    assert parada.resposta == replace(aberta, enviados=1)
+    assert (parada.estado, parada.agente_ligado, parada.mensagem_mais_nova, parada.corretora_falou) == ("agente", True, False, False)
+    assert repositorio.abertura_aberta(com_lead, TELEFONE, "lead.1") is None
+    achada, parada_ha = repositorio.abertura_aberta(com_lead, TELEFONE, "outra")
+    assert achada.enviados == 1 and parada_ha >= 61
+
+    assert repositorio.fechar_resposta(com_lead, aberta.id, 0, "concluida") is True
+    assert repositorio.respostas_paradas(com_lead, 60) == []
+    assert repositorio.renovar_resposta(com_lead, aberta.id, 0) is None
+
+
+def test_uma_resposta_por_mensagem_e_a_boas_vindas_a_parte(com_lead):
+    abrir = lambda tipo: repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", tipo, ["oi"])
+    primeira = abrir("resposta")
+
+    assert abrir("abertura") is None
+    assert abrir("passagem") is None and estado_da_conversa(com_lead, TELEFONE) == "agente"
+    assert abrir("boas_vindas") is not None
+
+    repositorio.fechar_resposta(com_lead, primeira.id, 0, "cancelada")
+    assert abrir("resposta") is not None
+
+
+def test_passagem_e_resposta_na_mesma_transacao(com_lead):
+    detalhe = {"dia": "segunda-feira, 14/12"}
+    aberta = repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "passagem", ["ponte"], "visita_escolhida", detalhe)
+
+    assert (aberta.motivo, aberta.detalhe) == ("visita_escolhida", detalhe)
+    assert motivo_gravado(com_lead) == ("visita_escolhida", detalhe)
+    repositorio.marcar_alerta(com_lead, aberta.id)
+    envelhecer(com_lead, 61)
+    (parada,) = repositorio.respostas_paradas(com_lead, 60)
+    assert parada.resposta.alerta_enviado and parada.estado == "corretora" and parada.resposta.detalhe == detalhe
+
+
+def test_passagem_com_a_corretora_ja_no_comando_nao_grava_resposta(com_lead):
+    passar_para_corretora(com_lead, TELEFONE, "irritado")
+
+    assert repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "passagem", ["ponte"], "mei") is None
+    assert contar(com_lead, "respostas") == 0
+
+
+def test_dois_processos_ao_mesmo_tempo_so_um_reserva_a_resposta(com_lead):
+    aberta = repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "abertura", ["um", "dois"])
+    assert repositorio.reservar_resposta(com_lead, aberta.id, 0, 60) is False  # ainda andando
+    envelhecer(com_lead, 61)
+
+    ganhou = ao_mesmo_tempo(lambda c: repositorio.reservar_resposta(c, aberta.id, 0, 60))
+
+    assert sorted(ganhou) == [False, True]
+    # O dono antigo não manda nem fecha mais nada.
+    assert repositorio.renovar_resposta(com_lead, aberta.id, 0) is None
+    assert repositorio.fechar_resposta(com_lead, aberta.id, 0, "cancelada") is False
+    assert repositorio.renovar_resposta(com_lead, aberta.id, 1) is True
+
+
+def test_dois_processos_ao_mesmo_tempo_so_um_abre_e_so_um_reprocessa(com_lead):
+    abertas = ao_mesmo_tempo(lambda c: repositorio.abrir_resposta(c, TELEFONE, "lead.1", "resposta", ["oi"]))
+    assert sum(a is not None for a in abertas) == 1
+
+    assert sorted(ao_mesmo_tempo(lambda c: repositorio.reservar_mensagem(c, "lead.1"))) == [False, True]
+
+
+def sem_processamento(conexao):
+    return [m.wamid for m in repositorio.mensagens_sem_processamento(conexao, 2, 23)]
+
+
+def test_mensagem_sem_processamento_e_achada_depois_de_2_minutos(com_lead):
+    assert sem_processamento(com_lead) == []
+    envelhecer(com_lead, 121)
+    assert sem_processamento(com_lead) == ["lead.1"]
+
+
+@pytest.mark.parametrize(
+    "rastro",
+    ["turno", "turno_antigo", "resposta", "boas_vindas", "agente", "reprocessada", "corretora", "desligado", "religado", "23h", "reacao"],
+)
+def test_mensagem_com_rastro_ou_fora_das_travas_fica_de_fora(com_lead, rastro):
+    if rastro == "turno":
+        registrar_turno(com_lead, TELEFONE, Consumo(), "limite_do_provedor", None, "lead.1")
+    elif rastro == "turno_antigo":
+        registrar_turno(com_lead, TELEFONE, Consumo(), "limite_do_provedor", None)
+    elif rastro in ("resposta", "boas_vindas"):
+        repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", rastro, ["oi"])
+    elif rastro == "agente":
+        registrar_envio(com_lead, TELEFONE, "ag.1", "Oi")
+    elif rastro == "reprocessada":
+        repositorio.reservar_mensagem(com_lead, "lead.1")
+    elif rastro == "corretora":
+        passar_para_corretora(com_lead, TELEFONE, "irritado")
+    elif rastro == "reacao":
+        com_lead.execute("UPDATE mensagens SET tipo = 'reaction'")
+    envelhecer(com_lead, 23 * 3600 if rastro == "23h" else 121)
+    if rastro == "desligado":
+        com_lead.execute("UPDATE controle_agente SET agente_ligado = false")
+    elif rastro == "religado":
+        com_lead.execute("UPDATE controle_agente SET atualizado_em = now()")
+
+    assert sem_processamento(com_lead) == []
+
+
+def test_turno_de_outra_mensagem_nao_conta(com_lead, exemplo):
+    do_lead(com_lead, exemplo, "lead.2")
+    registrar_turno(com_lead, TELEFONE, Consumo(), "descartado", None, "lead.1")
+    envelhecer(com_lead, 121)
+
+    assert sem_processamento(com_lead) == ["lead.2"]
+
+
+def test_resto_da_abertura_nao_responde_a_mensagem_mais_nova(com_lead, exemplo):
+    aberta = repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "abertura", ["um", "dois"])
+    registrar_envio(com_lead, TELEFONE, "ag.1", "um", aberta.id, 0)
+    do_lead(com_lead, exemplo, "lead.2")
+    registrar_envio(com_lead, TELEFONE, "ag.2", "dois", aberta.id, 1)
+
+    assert situacao(com_lead, TELEFONE).respondida is False
+    assert [r.origem for r in ultimas_mensagens(com_lead, TELEFONE, 9)] == [None, "lead.1", None, "lead.1"]
+    assert [p.ultima_wamid for p in repositorio.conversas_sem_resposta(com_lead)] == ["lead.2"]
+    envelhecer(com_lead, 121)
+    assert sem_processamento(com_lead) == ["lead.2"]
+
+
+def test_schema_atualiza_um_banco_de_antes_das_respostas(com_lead):
+    com_lead.execute("DROP TABLE respostas CASCADE")
+    com_lead.execute(
+        "ALTER TABLE mensagens DROP COLUMN resposta_id, DROP COLUMN gravada_em, DROP COLUMN reprocessada_em"
+    )
+    com_lead.execute("ALTER TABLE turnos DROP COLUMN mensagem_wamid")
+
+    aplicar_schema(com_lead)
+    aplicar_schema(com_lead)
+
+    assert contar(com_lead, "mensagens") == 1
+    assert repositorio.abrir_resposta(com_lead, TELEFONE, "lead.1", "resposta", ["oi"]) is not None
+
+
+def test_abertura_cortada_por_um_deploy_termina_no_processo_novo(com_lead, monkeypatch):
+    """O teste real: 2 dos 4 balões saíram, e dois processos novos varrem ao mesmo tempo."""
+    dia = datetime(2026, 12, 28, 10, tzinfo=timezone(timedelta(hours=-3)))
+    monkeypatch.setenv("DATABASE_URL", URL)
+    monkeypatch.setenv("AGENTE_MODO", "teste")
+    monkeypatch.setenv("NUMEROS_LIBERADOS", "+5511999998888")
+    monkeypatch.setattr(retomada, "pode_responder", lambda telefone, config: True)
+    monkeypatch.setattr(retomada, "within_service_hours", lambda momento: True)
+    enviados = []
+
+    async def enviar(para, texto):
+        if len(enviados) == 2 and not enviar.novo:
+            raise asyncio.CancelledError
+        enviados.append(texto)
+        await asyncio.sleep(0.02)
+        return f"ag.{len(enviados)}"
+
+    enviar.novo = False
+    mensagem = Mensagem("lead.1", TELEFONE, "lead", "text", "Oi", None, None, None)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(atendimento.processar(mensagem, espera=0, enviar=enviar, agora=lambda: dia))
+    assert len(enviados) == 2 and contar(com_lead, "turnos") == 0
+
+    envelhecer(com_lead, 61)
+    enviar.novo = True
+
+    async def dois_processos():
+        agora = lambda: datetime.now(timezone.utc)
+        await asyncio.gather(*(retomada.varrer(enviar=enviar, agora=agora) for _ in range(2)))
+
+    asyncio.run(dois_processos())
+
+    baloes, situacao_final, vezes = com_lead.execute("SELECT baloes, situacao, retomadas FROM respostas").fetchone()
+    assert enviados == baloes and len(baloes) == 4
+    assert (situacao_final, vezes) == ("concluida", 1)

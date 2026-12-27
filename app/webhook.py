@@ -50,8 +50,6 @@ async def receber_evento_ycloud(request: Request, background_tasks: BackgroundTa
     segredo = segredo_do_webhook()
     if not assinatura_valida(request.headers.get("YCloud-Signature"), corpo_cru, segredo):
         raise HTTPException(status_code=401, detail="assinatura inválida")
-    # Só evento assinado: qualquer um na internet pode chamar esta rota.
-    janela.abrir(janela.ATIVIDADE_SEGUNDOS)
 
     resposta = await _tratar(corpo_cru, background_tasks)
 
@@ -89,6 +87,10 @@ async def _tratar(corpo_cru: bytes, background_tasks: BackgroundTasks) -> Respon
     # qualquer modo e não grava lead, conversa nem mensagem.
     comando = controle.comando_autorizado(mensagem, config)
     if comando is not None:
+        # Único evento que abre a janela aqui: a de mensagem de lead abre no
+        # atendimento, que sabe se a conversa está com o agente. Confirmação
+        # de entrega, eco e o resto do número principal não abrem.
+        janela.abrir(janela.ATIVIDADE_SEGUNDOS)
         return await _comando(comando, mensagem, config, background_tasks)
 
     # Trava do número principal (ADR 0006), antes de qualquer gravação.

@@ -551,6 +551,32 @@ async def test_evento_reabre_a_janela_por_5_minutos(servidor):
     assert depois[0] == 60 * 60 and depois[-1] == 65 * 60 - 30
 
 
+@pytest.mark.parametrize("com_quem, abre", [("agente", True), ("corretora", False)])
+async def test_mensagem_abre_a_janela_so_se_o_agente_atende(mundo, banco, monkeypatch, com_quem, abre):
+    # Aberta antes da IA: é o que falta se o processo morrer enquanto ela pensa.
+    monkeypatch.setattr(janela, "_aberta_ate", float("-inf"))
+    mensagem = banco.gravar_do_lead("Oi")
+    banco.estados[LEAD] = com_quem
+
+    await mundo.atender(mensagem, morre_depois_de=0 if abre else None)
+
+    assert janela.aberta() is abre
+
+
+async def test_falha_do_banco_na_checagem_abre_a_janela(mundo, banco, monkeypatch):
+    # Sem saber de quem é a conversa, a mensagem gravada não pode ficar esquecida.
+    monkeypatch.setattr(janela, "_aberta_ate", float("-inf"))
+    mensagem = banco.gravar_do_lead("Oi")
+
+    async def fora_do_ar(*_, **__):
+        raise ConnectionError
+
+    monkeypatch.setattr(atendimento, "_banco", fora_do_ar)
+    await mundo.atender(mensagem)
+
+    assert janela.aberta()
+
+
 async def test_subida_durante_um_deploy_retoma_a_abertura_cortada(servidor, mundo, banco):
     # O processo novo já está de pé quando o antigo morre, no 3º minuto dele.
     mensagem = banco.gravar_do_lead("Oi")

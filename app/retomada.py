@@ -2,7 +2,8 @@
 
 Um deploy ou reinício no Render encerra o processo no meio do envio. Uma
 tarefa da subida (app/main.py) olha o banco a cada 30 s, só com a janela
-aberta (app/janela.py: depois da subida, de um evento ou de um envio), e:
+aberta (app/janela.py: depois da subida, de mensagem que o agente atende, de um
+comando ou de um envio), e:
 
 - termina a resposta aberta sem progresso há mais de 60 s, mandando só os
   balões que faltam e, na passagem, o alerta que não saiu;
@@ -73,7 +74,7 @@ async def varrer(
         numero = mascarar(aberta.resposta.telefone)
         baloes = decidir(aberta, config, relogio())
         # Adiada (desligado, noite, fora do modo) não segura a janela: o que a
-        # libera (LIGAR AGENTE, a manhã) traz um evento, que abre outra.
+        # libera (LIGAR AGENTE, a próxima mensagem atendida) abre outra.
         if baloes is Baloes.ENVIAR or _falta_alerta(aberta.resposta):
             janela.abrir(janela.PENDENCIA_SEGUNDOS)
         if aberta.parada_ha <= atendimento.PARADA_SEGUNDOS:

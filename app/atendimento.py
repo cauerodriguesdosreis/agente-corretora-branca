@@ -18,7 +18,7 @@ from functools import partial
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, datetime, timedelta
 
-from app import alerta, metricas, repositorio, roteiro, ycloud
+from app import alerta, janela, metricas, repositorio, roteiro, ycloud
 from app.agent import APRESENTACAO, TIPOS_ANEXO, Turno, descrever, precisa_de_abertura, respond
 from app.elegibilidade import ler_configuracao, mascarar, pode_responder
 from app.controle import Pendente, dentro_da_janela, parados
@@ -99,6 +99,9 @@ async def processar(
 
         if not await _ainda_e_a_vez(mensagem, numero, retomada):
             return
+        # A conversa é do agente: se este processo falhar daqui em diante, a
+        # retomada precisa da janela para achar a mensagem (ADR 0009).
+        janela.abrir(janela.ATIVIDADE_SEGUNDOS)
 
         momento = (agora or _agora)()
         if not within_service_hours(momento):
@@ -208,7 +211,9 @@ async def processar(
         raise
     except Exception as erro:
         # Background não tem a quem devolver o erro: fica no log, sem a
-        # mensagem da exceção, que pode trazer texto da conversa.
+        # mensagem da exceção, que pode trazer texto da conversa. A janela
+        # abre porque a falha pode ter sido na própria checagem acima.
+        janela.abrir(janela.ATIVIDADE_SEGUNDOS)
         print(f"Falha no atendimento: {_resumo_do_erro(erro)} {numero}")
     finally:
         em_andamento.discard(mensagem.wamid)

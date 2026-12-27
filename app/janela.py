@@ -3,7 +3,10 @@
 O Neon só suspende sem consultas, e o plano grátis tem um teto de horas por
 mês com o banco ligado: uma busca a cada 30 s o dia inteiro passaria dele, e
 o agente pararia até o mês seguinte. A busca só roda depois de algo que possa
-ter deixado resposta pela metade: a subida, um evento do webhook ou um envio.
+ter deixado resposta pela metade: a subida, uma mensagem de lead que o
+agente atende, um comando do agente ou um envio. Confirmação de entrega, eco e
+evento ignorado não abrem: o movimento do número principal não pode manter o
+banco acordado.
 
 Fica na memória do processo, sem banco: um processo novo abre a sua na subida.
 """

@@ -124,21 +124,24 @@ def test_rota_aceita_evento_assinado(cliente):
     assert resposta.status_code == 200
 
 
-def test_so_evento_assinado_abre_a_janela_da_retomada(cliente, monkeypatch):
-    from app import janela, repositorio
-
-    def sem_banco(*_, **__):
-        raise AssertionError("/health não pode ir ao banco")
+def test_evento_comum_nao_abre_a_janela_da_retomada(cliente, banco, agendados, evento, monkeypatch):
+    # Confirmação de entrega, eco e mensagem não elegível: o movimento do
+    # número principal não pode manter o Neon acordado (ADR 0009). A mensagem
+    # do lead abre no atendimento, que sabe se a conversa está com o agente.
+    from app import janela
 
     monkeypatch.setattr(janela, "_aberta_ate", float("-inf"))
-    with monkeypatch.context() as troca:
-        troca.setattr(repositorio, "conectar", sem_banco)
-        assert cliente.get("/health").status_code == 200
-    cliente.post("/webhook/ycloud", content=CORPO)
-    assert not janela.aberta()
+    monkeypatch.setenv("AGENTE_MODO", "producao")
+    banco.conversas.add(LEAD)
 
-    cliente.post("/webhook/ycloud", content=CORPO, headers={"YCloud-Signature": assinar(CORPO)})
-    assert janela.aberta()
+    assert cliente.get("/health").status_code == 200
+    postar(cliente, {"type": "whatsapp.message.updated"})
+    postar(cliente, evento("eco_texto", LEAD))
+    postar(cliente, evento("inbound_texto", OUTRO))
+    postar(cliente, evento("inbound_texto", LEAD))
+
+    assert [m.telefone for m in agendados] == [LEAD]
+    assert not janela.aberta()
 
 
 def test_rota_recusa_evento_sem_assinatura(cliente):
@@ -664,6 +667,15 @@ def test_reenvio_do_comando_nao_muda_nada_nem_confirma_de_novo(
 
     assert len(confirmacoes.enviados) == 1
     assert "Comando repetido, ignorado: parar +55119****4444" in capsys.readouterr().out
+
+
+def test_comando_abre_a_janela_da_retomada(com_alerta, controle_falso, confirmacoes, evento, monkeypatch):
+    from app import janela
+
+    monkeypatch.setattr(janela, "_aberta_ate", float("-inf"))
+    postar(com_alerta, evento("inbound_texto", ALERTA, texto="LIGAR AGENTE"))
+
+    assert janela.aberta()
 
 
 def test_comando_de_numero_nao_autorizado_vira_mensagem_comum(

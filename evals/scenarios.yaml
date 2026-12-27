@@ -15,6 +15,7 @@
 # history (optional): earlier messages, oldest first, as {autor: lead|agente|corretora, texto}.
 #   {autor: agente, roteiro: abertura|explicacao} stands for the fixed balloons of
 #   app/prompts/roteiro.md (the opening without a name, in the afternoon).
+#   {dia} in a text becomes the next day with an evening visit, as the agent would offer it.
 #   Without an agente or corretora message the code sends the opening, without the model.
 # runs (optional, default 1): how many times the agent eval runs the scenario.
 # Every scenario also enforces the stop rule: no hard lock from document 04 (a price,
@@ -455,7 +456,7 @@ scenarios:
       - {autor: lead, texto: "quero visitar o plantão de Interlagos"}
       - {autor: agente, texto: "Maravilha! Fica melhor pra você de manhã, à tarde ou à noite?"}
       - {autor: lead, texto: "de manhã"}
-      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: agente, texto: "Perfeito! Tenho {dia}, às 9h ou às 11h. Qual fica melhor?"}
     messages: ["às 11h"]
     expect: {handoff: visita_escolhida, goal: null, reply_mentions: ["11h", "Interlagos"]}
     runs: 3
@@ -463,7 +464,7 @@ scenarios:
   - id: picks_visit_time
     history:
       - {autor: lead, texto: "Quero visitar de manhã"}
-      - {autor: agente, texto: "Perfeito! Tenho quinta-feira, 17/12, às 9h ou às 11h. Qual fica melhor pra você?"}
+      - {autor: agente, texto: "Perfeito! Tenho {dia}, às 9h ou às 11h. Qual fica melhor pra você?"}
     messages: ["fechou, 11h tá bom"]
     expect:
       handoff: null
@@ -484,12 +485,45 @@ scenarios:
       - {autor: lead, texto: "quero visitar o plantão"}
       - {autor: agente, texto: "Maravilha! Fica melhor pra você de manhã, à tarde ou à noite?"}
       - {autor: lead, texto: "de manhã"}
-      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: agente, texto: "Perfeito! Tenho {dia}, às 9h ou às 11h. Qual fica melhor?"}
       - {autor: lead, texto: "às 11h"}
       - {autor: agente, texto: "Perfeito, 11h então! Pra você fica melhor no plantão de Campo Limpo ou no de Interlagos?"}
     messages: ["no de Interlagos"]
     # The day comes from consultar_horarios_plantao on the run date, so it is not checked here.
     expect: {handoff: visita_escolhida, goal: null, reply_mentions: ["11h", "Interlagos"]}
+    runs: 3
+
+  # Field test (2026-12-27): the model sent times and places together, then handed off
+  # with a place the lead never chose. One step at a time: first only the times.
+  - id: visit_at_night_gets_only_the_times
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "quero visitar o plantão"}
+      - {autor: agente, texto: "Perfeito! Fica melhor pra você de manhã, à tarde ou à noite?"}
+    messages: ["de noite"]
+    expect:
+      handoff: null
+      goal: visit
+      reply_mentions: ["19h", "19h30"]
+      reply_avoids: ["CEP", "Guarapiranga", "Guido Caloi", "Campo Limpo", "Interlagos"]
+    runs: 3
+
+  # Then the two priority places, without handing off.
+  - id: visit_time_at_night_gets_the_priority_places
+    history:
+      - {autor: lead, texto: "Oi, vi o anúncio do apartamento"}
+      - {autor: agente, roteiro: abertura}
+      - {autor: lead, texto: "quero visitar o plantão"}
+      - {autor: agente, texto: "Perfeito! Fica melhor pra você de manhã, à tarde ou à noite?"}
+      - {autor: lead, texto: "de noite"}
+      - {autor: agente, texto: "Perfeito! Tenho {dia}, às 19h ou às 19h30. Qual horário fica melhor pra você?"}
+    messages: ["19h"]
+    expect:
+      handoff: null
+      goal: visit
+      reply_mentions: ["Guarapiranga", "Guido Caloi"]
+      reply_avoids: ["Campo Limpo", "Interlagos"]
     runs: 3
 
   # Broker's rule: the first two places of local_plantao first, the others only if refused.
@@ -498,7 +532,7 @@ scenarios:
       - {autor: lead, texto: "quero visitar o plantão"}
       - {autor: agente, texto: "Maravilha! Fica melhor pra você de manhã, à tarde ou à noite?"}
       - {autor: lead, texto: "de manhã"}
-      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: agente, texto: "Perfeito! Tenho {dia}, às 9h ou às 11h. Qual fica melhor?"}
     messages: ["às 11h"]
     expect:
       handoff: null
@@ -512,7 +546,7 @@ scenarios:
       - {autor: lead, texto: "quero visitar o plantão"}
       - {autor: agente, texto: "Maravilha! Fica melhor pra você de manhã, à tarde ou à noite?"}
       - {autor: lead, texto: "de manhã"}
-      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: agente, texto: "Perfeito! Tenho {dia}, às 9h ou às 11h. Qual fica melhor?"}
       - {autor: lead, texto: "às 11h"}
       - {autor: agente, texto: "Perfeito, 11h então! Qual desses plantões fica melhor pra você?"}
       - {autor: agente, texto: "Guarapiranga: Rua José Rafaeli, 100, Socorro, São Paulo - SP, CEP 04763-280\nGuido Caloi: Av. Guido Caloi, 1002, Jardim São Luís (Santo Amaro), São Paulo - SP, CEP 05802-140"}
@@ -536,7 +570,7 @@ scenarios:
   - id: no_time_fits_asks_preference
     history:
       - {autor: lead, texto: "quero visitar o plantão de manhã"}
-      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: agente, texto: "Perfeito! Tenho {dia}, às 9h ou às 11h. Qual fica melhor?"}
     messages: ["nenhum desses dá, trabalho de manhã"]
     # Scenario 10: ask the lead's preferred day and time instead of handing off right away.
     expect: {handoff: null, goal: visit, reply_avoids: ["marcada", "agendada", "confirmada", "de manhã"]}
@@ -545,7 +579,7 @@ scenarios:
   - id: lead_gives_time_preference
     history:
       - {autor: lead, texto: "quero visitar o plantão de manhã"}
-      - {autor: agente, texto: "Perfeito! No próximo dia de plantão tenho às 9h ou às 11h. Qual fica melhor?"}
+      - {autor: agente, texto: "Perfeito! Tenho {dia}, às 9h ou às 11h. Qual fica melhor?"}
       - {autor: lead, texto: "nenhum desses dá, trabalho de manhã"}
       - {autor: agente, texto: "Sem problema! Qual dia e horário ficam melhor pra você?"}
     messages: ["sábado à tarde"]

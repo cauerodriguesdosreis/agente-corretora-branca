@@ -1479,3 +1479,41 @@ def test_pergunta_3_com_o_periodo_ja_dito_nao_pergunta_de_novo():
     turno = respond(["quero visitar de manhã"], history=ABERTURA_ENVIADA, llm=ia)
 
     assert turno.baloes == ["Tá joia!"]
+
+
+# --- Visita em etapas -----------------------------------------------------------
+
+
+def test_teste_real_da_visita_de_noite(monkeypatch):
+    """ "de noite" traz só os horários; "19h" não passa a conversa com um plantão inventado."""
+    monkeypatch.setattr(ferramentas, "agora", lambda: datetime(2026, 12, 27, 10, tzinfo=SAO_PAULO))
+    historico = [*ABERTURA_ENVIADA, Registro("lead", "quero visitar o plantão"), Registro("agente", ATALHO)]
+    ia = IAFalsa(pede(("1", "consultar_horarios_plantao", '{"periodo": "noite"}')), "Tenho às 19h ou às 19h30?")
+
+    respond(["de noite"], history=historico, llm=ia)
+
+    resultado = ia.chamadas[1][-1]["content"]
+    assert json.loads(resultado)["horarios"] == ["19h", "19h30"]
+    assert "CEP" not in resultado and "Guarapiranga" not in resultado
+
+    historico += [
+        Registro("lead", "de noite"),
+        Registro(
+            "agente",
+            "Tenho segunda-feira, 28/12, às 19h ou às 19h30.\n\nGuarapiranga: Rua José Rafaeli, 100, CEP 04763-280\n"
+            "Guido Caloi: Av. Guido Caloi, 1002, CEP 05802-140\n\nQual plantão fica melhor?",
+        ),
+    ]
+    inventado = '{"motivo": "visita_escolhida", "dia": "Segunda-feira, 28/12", "horario": "19h", "local": "Guarapiranga"}'
+    ia = IAFalsa(
+        pede(("1", "passar_para_corretora", inventado)),
+        pede(("2", "consultar_horarios_plantao", '{"periodo": "noite"}')),
+        "Qual plantão fica melhor?",
+    )
+
+    turno = respond(["19h"], history=historico, llm=ia)
+
+    assert turno.handoff is None
+    assert "ainda não escolheu o plantão" in ia.chamadas[1][-1]["content"]
+    locais = json.loads(ia.chamadas[2][-1]["content"])["locais_prioritarios"]
+    assert [l["local"] for l in locais] == ["Guarapiranga", "Guido Caloi"]

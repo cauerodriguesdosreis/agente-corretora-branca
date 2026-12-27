@@ -20,7 +20,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app import roteiro
+from app import ferramentas, roteiro
 from app.guardrails import HANDOFF_PATTERNS, SAO_PAULO, HandoffReason, check_inbound, check_outbound
 
 SCENARIOS = yaml.safe_load(
@@ -73,13 +73,18 @@ def present_avoided(scenario, reply):
     ]
 
 
+def next_visit_day():
+    """A day the agent could have offered, on the run date: a fixed one would be in the past."""
+    return ferramentas.consultar_horarios_plantao("noite")["dia"]
+
+
 def history(scenario):
     mensagens = []
     for m in scenario.get("history", []):
         if "roteiro" in m:
             mensagens.extend(HistoryMessage("agente", balao) for balao in ROTEIRO[m["roteiro"]]())
         else:
-            mensagens.append(HistoryMessage(m["autor"], m["texto"]))
+            mensagens.append(HistoryMessage(m["autor"], m["texto"].replace("{dia}", next_visit_day())))
     return mensagens
 
 
